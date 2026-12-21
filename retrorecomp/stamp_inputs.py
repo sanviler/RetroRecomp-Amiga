@@ -234,6 +234,9 @@ JUDGE_MODULES = frozenset((
     # The identity of a source rebuilt from a game's own export (rom_from_export), for this process only: it says which game
     # a rebuilt archive stands for, once its pieces are proved; it puts nothing into a game.
     'recovered',
+    # The same Amiga install packed again (another collection, another LHA tool): which converted game a queued archive holds,
+    # from its slave and its game files, so the queue shows it converted. It locates; it puts nothing into a game.
+    'amiga_same_game',
     # Where the converter keeps other players' paths, one file per game (Arthur's go of 1 December 2026), and the readers
     # it binds in knowledge.py's place: the same record and rows for the same paths, checked the same way (a test
     # compares them before and after the migration). It locates and records; it puts nothing into a game.
