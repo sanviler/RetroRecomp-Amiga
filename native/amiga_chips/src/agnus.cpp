@@ -415,7 +415,7 @@ bool Agnus::starts_blit(bool asked) const {
     return false;
 }
 bool Agnus::blitter_works() const { return blitter.busy_for_copper() || starts_blit(false) || (blitter.owes_a_word() && holds_blitter()); }
-bool Agnus::blitter_busy() const { return blitter.busy() || (aga && !like_vamiga && starts_blit(true)); }
+bool Agnus::blitter_busy() const { return blitter.busy() || (aga && starts_blit(true)); }
 
 Bus Agnus::blitter_slot(ChipRam ram, bool free) {
     const Slot slot = blitter.slot(ram, free && dma(BLTEN) && !holds_blitter());

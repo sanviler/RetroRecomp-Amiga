@@ -62,8 +62,8 @@ public:
     // What a WAIT of the Copper sees. Observed on vAmiga: while the Blitter is held for the CPU with its last write to do, it is not done.
     // A blit asked for and not begun yet counts too.
     bool blitter_works() const;
-    // The busy flag as DMACONR shows it. Alice raises it with the write that starts the blit (Amiberry 8.6.0); vAmiga when the blit starts,
-    // some clocks later: a 68EC020 running from its cache reads the flag before that and goes on (Super Stardust's texts).
+    // The busy flag as DMACONR shows it. Alice raises it with the write that starts the blit (Amiberry 8.6.0, and
+    // Retro-Recomp's vAmiga): a 68EC020 running from its cache reads the flag before the blit begins (Super Stardust's texts).
     bool blitter_busy() const;
 
 private:

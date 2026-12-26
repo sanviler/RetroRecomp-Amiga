@@ -142,6 +142,19 @@ static void blit(Assembler &a, Rnd &r) {
     a.custom_long(0x060, r(32) * 2 << 16 | r(32) * 2), a.custom_long(0x064, r(32) * 2 << 16 | r(32) * 2);
     if (amiga_1200 && r(2)) a.custom_long(0x05c, (1 + r(40)) << 16 | (line ? 2 : 1 + r(24)));
     else a.custom(0x058, (1 + r(40)) << 6 | (line ? 2 : 1 + r(24)));
+    if (amiga_1200 && !line && r(2)) {
+        // Small ones in a loop that fits in the 68EC020's cache, each asked at once, or a few NOPs later, whether it is busy: with the cache
+        // on, the question comes before the blit begins. No lines: one started again by its size alone is a known difference.
+        const uint32_t d = r(8), left = (d + 1 + r(7)) & 7, nops = r(3);
+        a.w(0x7001 | left << 9);                                             // MOVEQ #1,Dleft
+        const uint32_t again = a.at;
+        const auto wait = [&] { a.w(0x082d), a.w(6), a.w(0x002), a.w(0x66f8); }; // BTST #14-8,DMACONR(A5); BNE
+        wait();
+        a.custom(0x058, (1 + r(4)) << 6 | (1 + r(4)));
+        for (uint32_t n = 0; n < nops; n++) a.w(0x4e71);
+        a.w(0x302d | d << 9), a.w(0x002);                                    // MOVE.W DMACONR(A5),Dn
+        a.w(0x51c8 | left), a.w((again - a.at) & 0xffff);                     // DBRA
+    }
 }
 
 // Instructions that use the bus and the clock, with every size and many addressing modes.

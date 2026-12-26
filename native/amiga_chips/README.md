@@ -69,8 +69,8 @@ All with vAmiga, on Linux with clang, 24 December 2026, on scenes never run befo
   one gain, one delay and the sides exchanged. It comes 3.2 ms earlier; channels 0 and 3 are left, 1 and 2 right, while today's games have them the other way round; a side does not leak into
   the other (6 of 35 parts in today's games). The other games' sound was heard, not compared.
 - Interpreted instructions were 0 to 16 % in the short scripts and up to 59 % in a long one, past what the conversion had seen: it is the translation's coverage, the same with either machine.
-- The picture's window: the box around the display windows of a frame (`rr_machine_take_window`) equals the reference's on one route of each game. One difference on purpose: where a game opens a
-  window wider on one side, the other side gets the same margin.
+- The picture's window: the box around the display windows of a frame (`rr_machine_take_window`) equals the reference's on one route of each game. When a window wider on one side is
+  shown with the same margin on both is Retro-Recomp's choice (`display_window`, `rrhk_amiga.inc`), the same for both cores.
 
 ## The ECS
 
@@ -118,9 +118,12 @@ Random scenes and programs, « like vAmiga », in this repository, Linux, 26 Dec
 |---|---|---|---|
 | Alice: scenes, six kinds | 360 | 0 | clock |
 | Lisa: scenes, six kinds | 360 | 5 | pixel |
-| The whole Amiga 1200: random 68EC020 programs, seven kinds | 420 | 2 | instruction |
+| The whole Amiga 1200: random 68EC020 programs, seven kinds | 420 | 1 | instruction |
 
-On 1,140 others the Rust version and this one gave the same answer, line for line: 4 differ (GCC; the numbers name other scenes with clang).
+The reference is Retro-Recomp's vAmiga since pull requests 36 and 37. Its programs now also start small blits in a loop the 68EC020 holds in its cache and ask at once whether the Blitter is busy: with the flag raised as
+vAmiga did before, 125 of 180 programs differ. A line started again by its size alone, its registers not written again, leaves other words than vAmiga's; the programs do not do it, and it was not worked out.
+
+Before that change, on 1,140 others, the Rust version and this one gave the same answer, line for line: 4 differ (GCC; the numbers name other scenes with clang).
 
 **This version and the Rust one**, the same random programs and scenes on both, 26 December 2026, Linux, clang: 10,800 of the Amiga 1200 (Alice and Lisa alone and together, the seven kinds of 68EC020 programs, any register at any clock), 5.4 billion values compared
 (the bus, what the CPU read and waited, registers, collisions, every pixel, sound, RAM), no difference; and 8,500 of the other machines, 5.2 billion values, no difference. In 94 of them the CPU never got the bus, on both sides. Under the compiler's address and undefined behaviour checks, 108 of them, no report.
@@ -133,18 +136,20 @@ One correction of the reference for that comparison: at 60 Hz, « like vAmiga »
 - **In this repository, the Rust version**, 26 December 2026, 2,400 frames a game with the translated game: Super Stardust, The Chaos Engine, Zool 2 and Banshee (the last with the Kickstart): picture, RAM and registers equal to today's Retro-Recomp after every frame. Interpreted: one instruction a script in Banshee, none in the others.
 - **In this repository, this C++ version**, 26 December 2026, the same eight games converted by Retro-Recomp, 2,400 frames a game with the translated game (`convert --system a1200 --a1200-core chips`): Super Stardust, The Chaos Engine, Zool 2, Slam Tilt, Banshee and Pinball Illusions: picture, RAM and registers equal to the reference after every frame. Roadkill: RAM and registers equal, one frame a script with another picture. Interpreted: one instruction a script in the three games with a Kickstart, none in the others.
   Alien Breed 3D: RAM and registers equal; its picture differs in 1,432 frames of 2,400, and in the last frame of each script only in the last 18 columns of the full picture (686 to 703, a sprite in the right border, outside the window a player sees). In these two games the Rust version gives the same picture, sound, RAM and registers as this one after every frame.
+  Those eight are from before pull requests 36 and 37 (the reference ran without the cache). Again with them, 2,400 frames each: Banshee: picture, RAM and registers equal after every frame. Super Stardust, which now runs with the cache on both sides: RAM and registers equal in every frame, the picture in all but 393 frames of one script; in the three of them looked at, 15 to 19 pixels in the last 18 columns differ, sprites in the right border as in Alien Breed 3D.
 - This version's Windows executables of the eight games gave the same picture, sound, RAM and registers as the Linux ones under Wine (900 to 1,500 frames each, one random run). Not played by a person yet.
 - The Rust version's Windows executables gave the same picture, sound, RAM and registers as the Linux ones under Wine (500 to 1,200 frames each).
 - Lorenzo played Super Stardust, The Chaos Engine and Banshee on Windows. What he found, now corrected: the first two points below, and a picture that shrank for a moment when a game opened a larger window.
 
-What the player gets and vAmiga's machine does not do, all switched off in the « like vAmiga » comparisons:
+What the player gets and vAmiga's machine does not do, switched off in the « like vAmiga » comparisons:
 
-- **The instruction cache.** WHDLoad starts a game with the 68EC020's cache off and a slave turns it on with `resload_SetCPU` (bit 8 of its modes), as seven of these eight games do. Retro-Recomp leaves that call without effect: Super Stardust then has no time to count the bonus at the end of a level and stays there. The session here obeys it.
-- **The Blitter's busy flag.** With the cache on, that game reads DMACONR a few clocks after BLTSIZE. vAmiga raises the flag when the blit begins, too late: the mission texts were garbled. Amiberry shows it at the first read, always (2,000 blits for each of 8 delays, with 0, 4 and 8 planes). Alice has it from the write that starts the blit.
 - **The Kickstart's bus.** vAmiga, as Retro-Recomp uses it, reads the ROM of a 1200 over 16 bits; here it has 32.
 - A blit started by BLTSIZH, and the Copper after an odd clock at a line's end.
 
-The cache and the busy flag are faults of Retro-Recomp's own Amiga 1200 too, and a separate request corrects them there. Once it is merged, « like vAmiga » must follow it: the reference then has the cache and the early flag.
+Two more were found here first and are Retro-Recomp's own since pull request 37, so both cores do them, « like vAmiga » too:
+
+- **The instruction cache.** WHDLoad starts a game with the 68EC020's cache off and a slave turns it on with `resload_SetCPU` (bit 8 of its modes), as seven of these eight games do. Without it Super Stardust has no time to count the bonus at the end of a level and stays there.
+- **The Blitter's busy flag.** With the cache on, that game reads DMACONR a few clocks after BLTSIZE, before the blit begins. Amiberry shows the flag at the first read, always (2,000 blits for each of 8 delays, with 0, 4 and 8 planes). Alice has it from the write that starts the blit.
 
 The window shown follows the game, DIWHIGH's quarters of a pixel and lines past 255 included (`rr_machine_take_window`, in super high resolution pixels for every machine). A window open for a single frame does not count.
 In one script of Alien Breed 3D a sprite stands in the last 18 pixels of the picture, past the window shown, where vAmiga never draws one (`lines_past_the_end`).
