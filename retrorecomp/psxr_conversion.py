@@ -5,8 +5,7 @@ included), translates the disc's boot program and the player's BIOS to C, builds
 counts what ran as native code and what the engine's interpreter ran. The checks run a build with the engine's debug server; the game a
 player opens is a second build without it, played on the same route in our own window, hidden (psxr_window.py), and it must do what the
 checked one did (`same_console`). `convert` is the converter the batch calls for this core (machine_cores.Core.converter): it runs `trial`,
-then stops with its report's place, because a game of this core is a folder (`player_folder`) where an export is one file, must never replace
-a playable export, and may not be published (`bars`).
+then stops with its report's place, because a game of this core must never replace a playable export and may not be published (`bars`).
 
 What the figures say: the share of retired R3000A instructions run by translated code, on those routes only. The engine keeps its own
 timing, chips and pictures: nothing here says CPU fidelity, hardware fidelity or latency, and no route is compared with a reference yet.
@@ -14,7 +13,6 @@ timing, chips and pictures: nothing here says CPU fidelity, hardware fidelity or
 from __future__ import annotations
 
 import base64
-import filecmp
 import json
 import os
 import shutil
@@ -27,8 +25,8 @@ from pathlib import Path
 from . import psxr_engine
 from .core import ConversionError
 
-# '' once the disc and the BIOS travel inside the executable
-NOT_PLAYABLE = 'PSXRecomp: its game is a program with a folder of discs and a BIOS beside it, not yet the one file an export is.'
+# '' once a game of this core is published as the other core's are
+NOT_WRITTEN = 'PSXRecomp: its publication is not written yet (the cover, the icon and the place of an export).'
 MEASURED = 'Nothing was published, the present export is untouched. {reasons} What this core measured: {report}'
 TARGET = 'psx-game'
 EXE = 'RetroPsxr'
@@ -42,9 +40,10 @@ INTRODUCTION_FRAMES = 1200       # by then the BIOS has started the game (frame 
 # its code ends before SHELL_CODE_BYTES (the window of the engine's profiles, bios/SCPH5501.toml), its tables and pictures follow.
 SHELL_IN_BIOS, SHELL_IN_RAM, SHELL_BYTES, SHELL_CODE_BYTES = 0x18000, 0x80030000, 0x67FF0, 0x2B000
 RETURN = 0x03E00008              # jr ra
-NOTICES_RC = 'notices.rc'
+NOTICES_RC, BIOS_RC = 'notices.rc', 'bios.rc'
 CONVERTER = 'RR_PSXR_CONVERTER'  # to a hidden game, the process it ends with: this converter (psxr_main.c, `watch_converter`)
 INTERNAL_RESOLUTION = '1x'
+BIOS_RESOURCE = 104              # the player's BIOS in the program, as in the other core's games (psx_build.py) and in psxr_main.c
 # The engine's sampler of guest time, which its diagnostics start, cuts the intervals between two looks at the devices (psx_cycles.c), so the
 # console it watches is not quite the one a player gets: Tomba!'s RAM and count parted at blank 3120 of a start through the introduction.
 NO_SAMPLER = {'PSX_GCP_PERIOD': '0'}
@@ -237,6 +236,8 @@ def project_cmake(engine: Path, project: Path, boot: str, sdl: Path, bios: Path,
     names = ' '.join(f'{old}={new}' for old, new in psxr_engine.SDL2_NAMES.items())
     return '\n'.join((
         'cmake_minimum_required(VERSION 3.24)', f'project({EXE} LANGUAGES C CXX)', 'set(CMAKE_C_STANDARD 11)', 'set(CMAKE_CXX_STANDARD 17)',
+        # An image of a disc is read out of the game's own file (native/psxr_machine/psxr_pack.hpp).
+        f'add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \\"{(project / "window" / "psxr_pack.hpp").as_posix()}\\">")',
         *(f'set({name} {value} CACHE {kind} "" FORCE)' for name, value, kind in (
             ('PSX_BUILD_MODE', 'quick' if checked else 'release', 'STRING'), ('PSX_REWIND', 'OFF', 'BOOL'), ('PSX_NETPLAY', 'OFF', 'BOOL'), ('PSX_RECOMP_UI', 'OFF', 'BOOL'), ('PSX_ENABLE_VULKAN', 'OFF', 'BOOL'), ('PSX_HD_TEXTURE_LZ4', 'OFF', 'BOOL'),
             ('PSX_SDL_BACKEND', 'SDL2', 'STRING'), ('PSX_SHELLWIN_INTERP', 'ON' if images else 'OFF', 'BOOL'), ('PSX_NATIVE_CPU_SPANS', 'OFF', 'BOOL'),
@@ -252,7 +253,8 @@ def project_cmake(engine: Path, project: Path, boot: str, sdl: Path, bios: Path,
         '    PRELOADED_MODS_DIR NONE' + ('\n    TCP_DEBUG_RELEASE DIAG_RINGS_RELEASE' if checked else '') + ')',
         f'set_property(SOURCE "${{PSXRECOMP_ROOT}}/runtime/src/gpu_gl_renderer.c" APPEND PROPERTY COMPILE_DEFINITIONS {names})',
         # The notices travel in the executable, where every machine's game keeps them.
-        'if(WIN32)', '    enable_language(RC)', f'    target_sources({TARGET} PRIVATE "{(project / NOTICES_RC).as_posix()}")', 'endif()', ''))
+        'if(WIN32)', '    enable_language(RC)', f'    target_sources({TARGET} PRIVATE "{(project / NOTICES_RC).as_posix()}")',
+        *([] if checked else [f'    target_sources({TARGET} PRIVATE "{(project / BIOS_RC).as_posix()}")']), 'endif()', ''))
 
 
 def linked_bioses(said: str) -> set[str]:
@@ -530,7 +532,11 @@ def hidden_game(executable: Path, folder: Path, option: str, answer: str, frames
     `option` in the file `answer` of `folder`)."""
     from .core import run_process
     own = folder / executable.name                  # its data folder is beside it: never a player's, never the last run's
-    shutil.copyfile(executable, own)
+    try:
+        own.unlink(missing_ok=True)
+        os.link(executable, own)                    # it holds its discs: hundreds of megabytes
+    except OSError:                                 # a file system without links
+        shutil.copyfile(executable, own)
     quiet = {name: value for name, value in {**os.environ, **QUIET}.items() if name != 'SDL_VIDEODRIVER'}     # the kit hides a real window; SDL's dummy has no renderer
     try:
         with open(folder / 'run.log', 'wb') as log:
@@ -547,7 +553,7 @@ def hidden_game(executable: Path, folder: Path, option: str, answer: str, frames
             pass
 
 
-def run_window(executable: Path, folder: Path, frames: int, script: str, skipped: int, files: dict) -> dict:
+def run_window(executable: Path, folder: Path, frames: int, script: str, skipped: int, files: dict | None = None) -> dict:
     """A route in the played game (`hidden_game`), from the game as the checked runs do, without the BIOS's introduction: what it counted. `trace.txt` in
     `folder` is what `same_console` compares with the checked run's."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -558,7 +564,7 @@ def run_window(executable: Path, folder: Path, frames: int, script: str, skipped
         at += held
     (folder / 'input.txt').write_text('\n'.join(lines) + '\n', encoding='ascii')
     done, said = hidden_game(executable, folder, '--report', 'report.json', frames, 60 + frames, RETRORECOMP_HOST_TEST_INPUT=str(folder / 'input.txt'),
-                             RR_PSXR_TRACE=str((folder / 'trace.txt').resolve()), RR_PSXR_AT_THE_GAME='1', **files)
+                             RR_PSXR_TRACE=str((folder / 'trace.txt').resolve()), RR_PSXR_AT_THE_GAME='1', **(files or {}))
     try:
         row = json.loads(said)
     except ValueError as error:
@@ -570,11 +576,11 @@ def run_window(executable: Path, folder: Path, frames: int, script: str, skipped
     return row
 
 
-def disc_check(executable: Path, folder: Path, disc: int, files: dict) -> dict:
+def disc_check(executable: Path, folder: Path, disc: int, files: dict | None = None) -> dict:
     """Change disc in the played game (psxr_main.c, --disc-check): its key posted, once for each disc on the way to `disc`, in the first seconds of the
     game. That disc must end in the drive, or the game could not be finished: what the game does with it is the game's."""
     folder.mkdir(parents=True, exist_ok=True)
-    done, said = hidden_game(executable, folder, '--disc-check', 'change.json', 3000, 300, str(disc), RR_PSXR_AT_THE_GAME='1', **files)
+    done, said = hidden_game(executable, folder, '--disc-check', 'change.json', 3000, 300, str(disc), RR_PSXR_AT_THE_GAME='1', **(files or {}))
     try:
         row = json.loads(said)
     except ValueError:
@@ -590,12 +596,12 @@ STATE_LATER = 200
 CONTROLS = 17                   # of each of the two pads: its sixteen buttons and Analog (native/psx_controls.h)
 
 
-def input_check(executable: Path, folder: Path, files: dict) -> dict:
+def input_check(executable: Path, folder: Path, files: dict | None = None) -> dict:
     """The played game given each default key of both pads as Windows gives it to a window: each must reach its own button of the pad the engine
     reads, and Analog's change that pad's mode (psxr_main.c, --input-check). The routes cannot see that: a script gives them the pad's word. A key
     whose place on this keyboard is not known is skipped and counted. The report's `input_check`."""
     folder.mkdir(parents=True, exist_ok=True)
-    done, said = hidden_game(executable, folder, '--input-check', 'keys.txt', 2 * CONTROLS + 7300, 300, **files)          # it ends itself; at most two waits of 3,600 frames for Analog
+    done, said = hidden_game(executable, folder, '--input-check', 'keys.txt', 2 * CONTROLS + 7300, 300, **(files or {}))          # it ends itself; at most two waits of 3,600 frames for Analog
     try:
         rows = [json.loads(line) for line in said.splitlines()]
         wrong = [f'player {row["player"]} {row["action"]}' for row in rows if not row['ok']]
@@ -613,12 +619,12 @@ def input_check(executable: Path, folder: Path, files: dict) -> dict:
 STATE_PARTS = {
     'RAM': 'main memory', 'VRAM': 'video memory', '1': 'processor and GTE', '3': 'small memory of the processor', '4': 'interrupts', '5': 'timers', '6': 'clock',
     '7': 'picture chip', '9': 'sound chip', 'a': 'sound memory', 'b': 'disc drive', 'c': 'DMA', 'd': 'pads and memory card port', 'e': 'pages of code written by the game',
-    'f': 'film decoder', '10': 'instruction cache', '12': 'game started', '14': 'waits of the processor', '15': 'disc sound on its way', '17': 'instruction in hand'}
-# What the check cannot see: the first never compared, the others left out of a played build's snapshot by the engine (boot_state.c: its debug builds only).
-NOT_COMPARED = ('the sound that comes out', 'the memory control registers', 'the timing of the interrupts', 'the return task of the scheduler')
+    'f': 'film decoder', '10': 'instruction cache', '12': 'game started', '14': 'waits of the processor', '15': 'disc sound on its way', '17': 'instruction in hand',
+    '18': 'return task of the scheduler', '1a': 'memory control registers', '1f': 'timing of the interrupts'}
+NOT_COMPARED = ('the sound that comes out',)          # what the check cannot see
 
 
-def state_check(executable: Path, folder: Path, route_input: Path, at: int, files: dict) -> dict:
+def state_check(executable: Path, folder: Path, route_input: Path, at: int, files: dict | None = None) -> dict:
     """Quick states of the played game (psxr_main.c, --state-check): F8 at frame `at` of the route, F9 twice in the same run, then F9 in another
     process whose game is STATE_LATER frames further. Two things are asked of every load: at the instant the console is back, before one instruction
     runs, each part of it is the one that was saved; and the STATE_FRAMES frames that follow are those of the console that went on after F8, RAM and
@@ -627,11 +633,14 @@ def state_check(executable: Path, folder: Path, route_input: Path, at: int, file
     folder.mkdir(parents=True, exist_ok=True)
     own = folder / 'input.txt'
     shutil.copyfile(route_input, own)
+    pressed = max((int(line.split()[0]) for line in own.read_text(encoding='ascii').splitlines() if line[:1].isdigit()), default=0)
+    if pressed >= at:                                   # a press between F8 and F9 is not given again after the load
+        raise ConversionError(f'PSXRecomp: quick states cannot be checked at frame {at}: the route still presses at frame {pressed}.')
     runs, saved, restored = {}, {}, []
     for process, answer in enumerate(('first.txt', 'second.txt'), start=1):
         start = at + (process - 1) * STATE_LATER
         done, said = hidden_game(executable, folder, '--state-check', answer, start + 4 * STATE_FRAMES, 60 + start + 4 * STATE_FRAMES, str(start),
-                                 RETRORECOMP_HOST_TEST_INPUT=str(own), **files)
+                                 RETRORECOMP_HOST_TEST_INPUT=str(own), **(files or {}))
         for line in said.splitlines():
             run, _, rest = line.partition(' ')
             part, _, value = rest.partition(' ')
@@ -685,9 +694,9 @@ def introduction(folder: Path, row: dict) -> dict:
 
 def trial(path: Path, *, title=None, psx_bios=None, frames: int = 3600, scan_level=None, every: int = 0, emit=print) -> dict:
     """The disc translated, built and played on this core. Returns the report, also written as `psxr-report.json` in the work folder."""
-    from . import psx as psx_input, psxr_window
+    from . import psx as psx_input, psx_pack, psxr_window
     from .conversion_common import resolve_scan_level, write_if_changed
-    from .core import run, toolchain
+    from .core import executable_name, run, toolchain
     from .library import entry_lock
     from .paths import ROOT
     from .platforms import build_executable, build_jobs, sdl_install
@@ -730,17 +739,18 @@ def trial(path: Path, *, title=None, psx_bios=None, frames: int = 3600, scan_lev
         images = {} if name == psxr_engine.OPEN_BIOS else {name: bios.path}
         cmake, generator = toolchain()
         captures = project / 'captures' / 'overlay_captures.json'
-        executable, game = build_executable(project / 'build', EXE), build_executable(project / 'played' / 'build', EXE)     # of the checks, of the player
+        executable, program = build_executable(project / 'build', EXE), build_executable(project / 'played' / 'build', EXE)     # of the checks, of the player
+        game = project / 'played' / executable_name(title)          # the player's program with its discs after it: the one file
 
         write_if_changed(project / 'notices.txt', psxr_engine.notices(engine).encode('utf-8'))
         write_if_changed(project / NOTICES_RC, f'{psxr_engine.NOTICE_RESOURCE} RCDATA "{(project / "notices.txt").as_posix()}"\n'.encode('utf-8'))
 
         sdl, image = sdl_install(), bios.path if bios else engine / 'bios' / 'openbios.bin'
         window = psxr_window.stage(project, title=title, identity=item.sha256, description=game_config(None, item, title, boot, exe, sheets, None), sheets=sheets)
-        files = {'RR_PSXR_FILES': str(project / 'disc'), 'RR_PSXR_BIOS': str(image)}        # what a player's game finds in its folder
+        write_if_changed(project / BIOS_RC, f'{BIOS_RESOURCE} RCDATA "{image.as_posix()}"\n'.encode('utf-8'))
 
         def make(overlays=None, checked=True):
-            made = executable if checked else game
+            made = executable if checked else program
             build, source = made.parent, made.parent.parent
             source.mkdir(exist_ok=True)
             text = project_cmake(engine, project, boot, sdl, code, images, overlays, checked=checked) + '\n'.join(
@@ -797,12 +807,13 @@ def trial(path: Path, *, title=None, psx_bios=None, frames: int = 3600, scan_lev
         lap('introduction')
         emit('PlayStation (PSXRecomp): building the game a player opens (the same code, without the diagnostics of the checks).')
         make(overlays, checked=False)
+        psx_pack.write_embedded(item.path, program, game)
         lap('played_build')
         emit('PlayStation (PSXRecomp): that game in our window, hidden, against the checked run.')
         folder = project / 'window-run'
         shutil.rmtree(folder, ignore_errors=True)
         label, count, script = plan[-1]
-        played = {'route': label, **run_window(game, folder, count - skipped, script, skipped, files)}
+        played = {'route': label, **run_window(game, folder, count - skipped, script, skipped)}
         idle = next((project / 'routes' / name / 'trace.txt' for name, _, presses in plan if not route_segments(presses, count - skipped, skipped)[1]), None)
         played['same_console'] = same_console(read_trace(project / 'routes' / label / 'trace.txt'), read_trace(folder / 'trace.txt'),
                                               read_trace(idle) if idle else {}, count - skipped)
@@ -813,8 +824,8 @@ def trial(path: Path, *, title=None, psx_bios=None, frames: int = 3600, scan_lev
             emit(f'PlayStation (PSXRecomp): Change disc to disc {disc}, then a start on it as Restart does, in our window, hidden.')
             for folder in (project / 'change' / label, project / 'window-run' / label):
                 shutil.rmtree(folder, ignore_errors=True)
-            changed = disc_check(game, project / 'change' / label, disc, files)
-            row = run_window(game, folder, count - skipped, script, skipped, {**files, 'RR_PSXR_DISC': str(disc)})
+            changed = disc_check(game, project / 'change' / label, disc)
+            row = run_window(game, folder, count - skipped, script, skipped, {'RR_PSXR_DISC': str(disc)})
             if row['disc'] != disc:
                 raise ConversionError(f'PSXRecomp: the game started on disc {row["disc"]} after a change to disc {disc}.')
             compared = same_console(read_trace(project / 'routes' / label / 'trace.txt'), read_trace(folder / 'trace.txt'), {}, count - skipped)
@@ -822,20 +833,20 @@ def trial(path: Path, *, title=None, psx_bios=None, frames: int = 3600, scan_lev
                             'native_entries': row['native_entries'], 'interpreted_opcodes': row['interpreted_opcodes'], 'route': label})
         folder = project / 'keys'
         shutil.rmtree(folder, ignore_errors=True)
-        keys = input_check(game, folder, files)
+        keys = input_check(game, folder)
         emit(f'PlayStation (PSXRecomp): {keys["with_a_key"]} keys pressed in our window, each reached its button of the pad'
              + (f'; {keys["skipped"]} not checked, their place on this keyboard is not known.' if keys['skipped'] else '.'))
         lap('window')
         emit('PlayStation (PSXRecomp): quick states in our window, hidden: saved, loaded twice, then loaded by another start of the game.')
         folder = project / 'states'
         shutil.rmtree(folder, ignore_errors=True)
-        states = state_check(game, folder, project / 'window-run' / 'input.txt', count - skipped, files)
+        states = state_check(game, folder, project / 'window-run' / 'input.txt', plan[-1][1] - skipped)      # when that route has pressed all
         lap('states')
     report = {
         'tool': 'Retro-Recomp', 'system': 'psx', 'core': 'psxrecomp', 'engine_revision': psxr_engine.PSXRECOMP_REV, 'engine_with_our_corrections': psxr_engine.revision(), 'title': title,
         'serial': item.serial, 'identity': item.sha256, 'bios': bios.metadata() if bios else {'model': 'OpenBIOS', 'free': True}, 'video_mode': video_mode,
         'boot_program': {'name': boot, 'bytes': len(exe), 'starting_points': len(seeds)}, 'translation': generated, 'overlays': seen,
-        'executable': str(game), 'executable_bytes': game.stat().st_size, 'checked_executable': str(executable), 'final_checks': rows, 'before_the_overlays': observed,
+        'executable': str(game), 'executable_bytes': game.stat().st_size, 'program_bytes': program.stat().st_size, 'checked_executable': str(executable), 'final_checks': rows, 'before_the_overlays': observed,
         'counter_unit': 'retired instructions', 'phases_seconds': timings, 'wall_seconds': round(time.perf_counter() - began, 1),
         # Five measures, never one figure. The first is the only one measured here: the counts above are of the CPU's instructions alone.
         'measures': {
@@ -853,21 +864,6 @@ def trial(path: Path, *, title=None, psx_bios=None, frames: int = 3600, scan_lev
     return {**report, 'report': str(project / 'psxr-report.json')}
 
 
-def player_folder(report: dict, folder: Path) -> Path:
-    """The game as a player has it, from a trial's report: its program in `folder`, and in `folder/disc` its discs and the BIOS, which the program
-    finds there wherever the folder is; an image already there is kept when it is the same, byte for byte. Saves and settings in `folder/datas` are
-    not touched. The program."""
-    game, held = Path(report['executable']), Path(report['report']).parent / 'disc'
-    (folder / 'disc').mkdir(parents=True, exist_ok=True)
-    for source in sorted(held.iterdir()):
-        target = folder / 'disc' / source.name
-        if source.suffix != '.part' and not (target.is_file() and filecmp.cmp(source, target, shallow=False)):
-            shutil.copyfile(source, target)
-    shutil.copyfile(report['bios_file'], folder / 'disc' / 'bios.bin')
-    from .core import executable_name
-    return Path(shutil.copyfile(game, folder / executable_name(report['title'])))
-
-
 # What this core's console is known to do otherwise, declared in every report and in docs/PLAYSTATION.md. Seen against Beetle PSX or read in the
 # engine's source; neither core was measured against a console, so the list is what is known and not all there is.
 HARDWARE_DIFFERENCES = (
@@ -880,7 +876,7 @@ HARDWARE_DIFFERENCES = (
 def bars() -> list[str]:
     """Why a game of this core is not published: each reason stands alone, so a playable game is still not published while the engine's
     licences bar it (`psxr_engine.publication_bar`)."""
-    return [reason for reason in (NOT_PLAYABLE, psxr_engine.publication_bar()) if reason]
+    return [reason for reason in (NOT_WRITTEN, psxr_engine.publication_bar()) if reason]
 
 
 def convert(path, *, title=None, psx_bios=None, frames=3600, scan_level=None, standard_override=None, profile=None, emit=print, **unused) -> Path:

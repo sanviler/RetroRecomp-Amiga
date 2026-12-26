@@ -12,6 +12,8 @@
  *   freeze_heartbeat_start              rr_psxr_watch: its watch over a stuck console, which writes 40 MB when a PC is slow or a menu is open.
  *   GetModuleFileNameW                  rr_psxr_module: the program's own place, from which it finds its files and searches the folders above.
  *   psx_frontend_on_savestate_loaded    rr_psxr_restored: what it does once a state is back; ours, under the real name, first looks at the console.
+ * one name its boot_state.c calls:
+ *   getenv                              rr_psxr_setting: « yes » to the one setting that puts the whole console in a state.
  * and one name its savestate.c calls:
  *   cdrom_accelerate_after_savestate    rr_psxr_drive_as_saved: nothing, where the engine makes the drive faster than a console's for 3 seconds.
  *
@@ -20,10 +22,10 @@
  * built in the engine's release mode, without them (psxr_engine.check_player_build reads that in the build).
  * RR_PSXR_TRACE=FILE makes either write what its console did (trace_frame): the conversion compares the two.
  *
- * The disc's images and the BIOS are in the folder « disc » beside the program, wherever that is (files_folder): the program holds no
- * path of the PC that made it.
+ * The disc's images and the BIOS are in the program itself (psxr_pack.hpp, write_bios), or, for the checks, in the folder RR_PSXR_FILES
+ * names (files_folder): the program holds no path of the PC that made it.
  *
- * What it does not do yet, and does not show: multiplayer, light guns, graphics options, port 2's card. */
+ * What it does not do yet, and does not show: multiplayer, light guns, graphics options. Port 2 has no card, as on the other core. */
 #include <SDL.h>
 #include <SDL_syswm.h>
 #include <direct.h>
@@ -34,6 +36,7 @@
 #include <string.h>
 #include <time.h>
 #include <wchar.h>
+#include "embedded_resources.h"
 #include "platform_io.h"
 #include "save_read.h"
 #include "runtime_i18n.h"
@@ -67,6 +70,7 @@ void freeze_heartbeat_start(const char *name);
 DWORD WINAPI rr_psxr_module(HMODULE module, wchar_t *out, DWORD size);
 void rr_psxr_restored(void);
 void rr_psxr_drive_as_saved(void);
+char *rr_psxr_setting(const char *name);
 uint8_t *memory_get_ram_ptr(void);                  /* its C files declare these two themselves: 2 MB */
 extern CPUState *debug_cpu_ptr;
 
@@ -505,6 +509,13 @@ void psx_frontend_on_savestate_loaded(void) {
  * sooner. The game then goes another way than the console that was saved (Resident Evil: another RAM from the first picture, its loads shorter):
  * here the drive goes on as it was saved. */
 void rr_psxr_drive_as_saved(void) {}
+/* The engine's snapshot leaves three parts out: when the next interrupt may be taken, the memory control registers and the scheduler's return task.
+ * It clears the first at a load, so a state taken in the moments after an interrupt went on otherwise (Metal Gear Solid, from the first picture). It writes and
+ * reads all three when this setting is there, in a build with its diagnostics: boot_state.c alone is compiled as one, for that function only. */
+char *rr_psxr_setting(const char *name) {
+    static char yes[] = "1";
+    return !strcmp(name, "PSX_TAS_SAVE_STATE_AT") ? yes : NULL;
+}
 static bool state_ready(void) {
     if (loading) return false;
     if (snapshot.data && snapshot.frame + 1 >= frame) return true;
@@ -737,11 +748,30 @@ DWORD WINAPI rr_psxr_module(HMODULE module, wchar_t *out, DWORD size) {
 /* Windows declares that name as a DLL's, so main.cpp calls ours through a pointer the linker makes, and lld's --gc-sections (toolchain.py) does
  * not count that call: without another use it drops the function, and the game stopped before its first frame. main() is that use. */
 static DWORD (WINAPI *const volatile module_kept)(HMODULE, wchar_t *, DWORD) = rr_psxr_module;
-/* The folder « disc » beside the program (or the one a check names in RR_PSXR_FILES): the images of the discs, their sheets and the BIOS. */
+/* The BIOS travels in the program, as in the other core's games (psx_build.py): the engine reads it by its path, so it is put in the folder. */
+enum { BIOS_RESOURCE = 104 };
+static bool write_bios(const wchar_t *folder) {
+    static wchar_t file[4200];
+    size_t size;
+    const void *data = rr_resource(BIOS_RESOURCE, &size);
+    if (!data || swprintf(file, 4200, L"%ls\\bios.bin", folder) < 0) return false;
+    size_t there = 0;
+    uint8_t *old = read_whole(file, &there);
+    const bool same = old && there == size && !memcmp(old, data, size);
+    free(old);
+    return same || write_whole(_wfopen(file, L"wb"), data, size, NULL, 0);
+}
+/* Where the engine finds the sheets of the discs and the BIOS: engine/disc in the game's own place, written from the game itself. Its images are
+ * read out of the game (psxr_pack.hpp). A check may name a folder that has them all as files instead, in RR_PSXR_FILES. */
+bool rr_pack_open(const char *program, const char *folder);
 static bool files_folder(wchar_t *out, size_t capacity) {
+    static wchar_t self[4096];
+    static char program[8192], folder[8192];
     const wchar_t *given = _wgetenv(L"RR_PSXR_FILES");
     if (given && *given) return !rr_wide_copy(out, capacity, given);
-    return rr_executable_directory(out, capacity) && !rr_wide_append(out, capacity, L"\\disc");
+    const DWORD length = GetModuleFileNameW(NULL, self, 4096);
+    return length && length < 4096 && !rr_wide_copy(out, capacity, home) && !rr_wide_append(out, capacity, L"\\disc") &&
+           rr_to_utf8(self, program, sizeof program) && rr_to_utf8(out, folder, sizeof folder) && rr_pack_open(program, folder) && write_bios(out);
 }
 /* The BIOS and the engine's description of the game, written anew at each start with where the discs are now. False: a file is not there. */
 static char bios_file[8192], description[8192], first_disc[8192];      /* the last: the sheet of the disc to start with, when it is not the first */
@@ -831,7 +861,7 @@ int main(int argc, char *argv[]) {
     }
     else if (argc != 1) { fprintf(stderr, "Usage: %s [--report FILE | --input-check FILE | --state-check FILE FRAME | --disc-check FILE DISC]\n", argv[0]); return 2; }
     if (!own_folder() || !describe_game()) {
-        refuse("The game needs the folder \"disc\" beside it, with its disc and bios.bin, and a folder it can write in.");
+        refuse("The game cannot read its own disc, or cannot write in its folder: its file may be cut short.");
         return 3;
     }
     rr_words_add(&words[0][0], sizeof words / sizeof *words);
@@ -841,6 +871,6 @@ int main(int argc, char *argv[]) {
     char *arguments[] = {argv[0], "--no-launcher", "--headless", "--game", description, "--bios", bios_file, "--renderer", "software", first_disc[0] ? "--disc" : NULL, first_disc, NULL};
     const int status = SDL_main((int)(sizeof arguments / sizeof *arguments) - (first_disc[0] ? 1 : 3), arguments);
     ended = true;
-    if (!opened) refuse("The game did not start. A file of the folder \"disc\" beside it is missing or damaged: its disc (each .cue and .bin) or bios.bin.");
+    if (!opened) refuse("The game did not start: the disc or the BIOS in its file is damaged.");
     return status;
 }
