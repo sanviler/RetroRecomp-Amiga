@@ -147,6 +147,18 @@ TEST(keyboard_key_nobody_answered_comes_again) {
     SAME(desk.received(10000), -1);
 }
 
+TEST(keyboard_made_like_vamiga_with_ten_keys_waiting_loses_the_next) {
+    Desk desk(true);
+    for (uint8_t key = 0; key < 10; key++) desk.keyboard.key(key, true);
+    desk.keyboard.like_vamiga = true;
+    for (uint8_t key = 10; key < 30; key++) desk.keyboard.key(key, true);
+    for (int code = 0; code < 10; code++) {
+        SAME(desk.received(2000), code);
+        desk.answer();
+    }
+    SAME(desk.received(10000), -1);
+}
+
 TEST(keyboard_start_reports_the_keys_held) {
     Desk desk(false);
     desk.keyboard.key(0x64, true);
@@ -188,4 +200,24 @@ TEST(ports_sticks_and_mice) {
     SAME(position(port), 0xfcfc);
     mouse(port, 5, -1);
     SAME(position(port), 0xfb01);
+}
+
+TEST(ports_the_cd32_pad_gives_its_buttons_one_by_one) {
+    for (int held = 0; held < 128; held++) {
+        Pad pad;
+        pad.there = true, pad.held = static_cast<uint8_t>(held);
+        pad.lines(false, false, false);
+        SAME(pad.pin6_low(), (held & Pad::RED) != 0);
+        SAME(pad.pin9_low(), (held & Pad::BLUE) != 0);
+        pad.lines(true, false, false);
+        pad.held = static_cast<uint8_t>(~held & 127);           // too late: they are caught
+        for (int n = 0; n < 12; n++) {
+            SAME(pad.pin9_low(), n < 7 ? (held >> n & 1) : n > 7);
+            CHECK(!pad.pin6_low());
+            pad.lines(true, true, false);
+            pad.lines(true, false, false);
+        }
+        pad.lines(false, false, false);
+        SAME(pad.pin9_low(), !(held & Pad::BLUE));
+    }
 }

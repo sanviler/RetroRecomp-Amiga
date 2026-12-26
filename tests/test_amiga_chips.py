@@ -1,5 +1,6 @@
 """The Amiga 500's and the Amiga 1200's core in development, RR-Chips (retrorecomp/amiga_chips.py): offered to a developer only, publishing nothing, and what its
 comparison counts. No game, no ROM, no compiler: tools/amiga_chips_selftest.py converts an authored install with it."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -62,6 +63,75 @@ class ConverterTests(unittest.TestCase):
             with self.assertRaises(amiga_chips.NothingPublished):
                 amiga_chips.convert_1200('Game.lha', a1200_kickstart='kick.rom')
         self.assertEqual((trial.call_args.kwargs['system'], trial.call_args.kwargs['amiga_kickstart']), ('a1200', 'kick.rom'))
+
+
+class WorkFolderTests(unittest.TestCase):
+    """The work folder of today's conversion is one for each game, whoever converts it."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.work, self.project = self.root / 'work', self.root / '.build' / 'amiga-chips' / ('5' * 16)
+        self.others = 0         # how many of our conversions are followed at once by another one of the same game
+        self.converted = []
+
+    def conversion(self, *_, **__):
+        """What the process of today's conversion leaves; then, perhaps, what another one leaves over it."""
+        def one(who):
+            number = len(self.converted)
+            self.converted.append(who)
+            checks = self.work / f'qa-{who}-{number}'
+            (checks / 'reference-main').mkdir(parents=True)
+            for name in ('trace.tsv', 'resload.log'):
+                (checks / 'reference-main' / name).write_text('\t'.join(COLUMNS) + '\n')
+            os.utime(checks, ns=(number * 10 ** 9, number * 10 ** 9))
+            (self.work / 'inputs-main.txt').write_text(who)
+            return checks
+        checks = one('ours')
+        (self.project / 'conversion').mkdir(exist_ok=True)
+        (self.project / 'conversion' / 'conversion-report.json').write_text(json.dumps(
+            {'qualification_directory': str(checks), 'executable': 'Game', 'final_checks': [{'route': 'main', 'frames': 1000}]}))
+        if self.others:
+            self.others -= 1
+            one('another')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    def trial(self):
+        from retrorecomp.library import entry_lock
+
+        def build(folder, moira, work):
+            with self.assertRaises(TimeoutError), entry_lock(work / 'lock', timeout=0):
+                self.fail('another conversion could write while the game is built')
+            (self.root / 'player').write_bytes(b'')
+            return self.root / 'player'
+
+        def replay(game, folder, frames, events, may_quit):
+            self.assertEqual(events.read_text(), 'ours')
+            for name in ('trace.tsv', 'resload.log'):
+                (folder / name).write_text('\t'.join(COLUMNS) + '\n')
+            return {'native': 1, 'interpreted': 0, 'nonblack_frames': 1}
+        source = SimpleNamespace(sha256='5' * 64, slave_path='')
+        with patch.object(amiga_chips, 'ROOT', self.root), patch.object(amiga_chips, 'refused', return_value=''), \
+                patch('retrorecomp.amiga.read_input', return_value=source), patch('retrorecomp.amiga_conversion.is_floppy', return_value=True), \
+                patch('retrorecomp.amiga_conversion.ntsc_install', return_value=False), \
+                patch('retrorecomp.core.run_process', side_effect=self.conversion), \
+                patch.object(amiga_chips, 'build_player', side_effect=build), patch.object(amiga_chips, 'replay', side_effect=replay):
+            return amiga_chips.trial(Path('Game.lha'), emit=lambda _: None)
+
+    def test_the_game_is_built_under_the_lock_of_its_work_folder(self):
+        self.assertTrue(self.trial()['followed_the_reference'])
+        self.assertEqual(self.converted, ['ours'])
+
+    def test_another_conversion_in_between_is_never_measured(self):
+        self.others = 2
+        self.assertTrue(self.trial()['followed_the_reference'])
+        self.assertEqual(self.converted, ['ours', 'another'] * 2 + ['ours'])
+
+    def test_it_gives_up_when_others_keep_coming(self):
+        self.others = amiga_chips.ATTEMPTS
+        with self.assertRaisesRegex(ConversionError, 'other conversions'):
+            self.trial()
 
 
 class DeniseTests(unittest.TestCase):

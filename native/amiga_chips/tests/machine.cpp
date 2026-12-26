@@ -230,9 +230,8 @@ TEST(machine_alice_is_busy_from_the_write_that_starts_the_blit) {
     Board board = Board::amiga_1200();
     start(board);
     CHECK(board.read(0xdff002) & 0x4000);
-    // vAmiga shows it when the blit begins.
-    board = Board::amiga_1200();
-    board.machine.agnus.like_vamiga = true;
+    // The Amiga 500's when the blit begins.
+    board = Board{};
     start(board);
     CHECK(!(board.read(0xdff002) & 0x4000));
     board.clocks(8);

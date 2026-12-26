@@ -22,6 +22,8 @@ public:
     uint16_t adkcon = 0, intreq = 0, intena = 0;
     // Buttons held, as POTGOR's data bits (8, 10, 12, 14).
     uint16_t buttons = 0;
+    // POTGO as last written: which of those lines a program drives, and how.
+    uint16_t pot_pins() const { return potgo; }
     // The buttons' lines cannot be driven low, as vAmiga has it with a mouse or a stick there: for comparisons with it only.
     bool like_vamiga = false;
     // An Amiga 1200's, whose CPU acts on the level at once, without the 68000's delay; there its own write to INTENA counts from the next clock,

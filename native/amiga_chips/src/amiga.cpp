@@ -140,6 +140,7 @@ RR_FLATTEN void Machine::clock(const RrMemory &memory) {
     if (const int bit = keyboard.clock(cia[0].holds_serial_line()); bit >= 0) cia[0].serial_bit(bit);
     const int lines = cia[0].interrupts() << 3 | cia[1].interrupts() << 13;
     sound_requests(paula.clock(h, bus.reg, bus.data, static_cast<uint16_t>(agnus.interrupts() | lines)));
+    if (bus.reg == 0x034) follow_pads();
     if (has_sound) {
         int16_t sample[2];
         const bool bright = !(cia[0].pins(0) & 2);
@@ -282,8 +283,24 @@ uint16_t Machine::cia_read(uint32_t address, bool byte) {
 
 void Machine::cia_write(uint32_t address, uint16_t value) {
     const auto reg = static_cast<uint8_t>(address >> 8 & 15);
-    if (!(address & 0x1000)) cia[0].write(reg, static_cast<uint8_t>(value));
+    if (!(address & 0x1000)) {
+        cia[0].write(reg, static_cast<uint8_t>(value));
+        if (!(reg & 1)) follow_pads();       // port A and its directions
+    }
     if (!(address & 0x2000)) cia[1].write(reg, static_cast<uint8_t>(value >> 8));
+}
+
+void Machine::follow_pads() {
+    for (int n = 0; n < 2; n++) {
+        Pad &pad = pads[n];
+        if (!pad.there) continue;
+        const int output = paula.pot_pins() >> (8 + 4 * n) & 3;      // OUTLX and DATLX, OUTRX and DATRX
+        pad.lines(output == 2, cia[0].drives_high(6 + n), paula.like_vamiga);
+        const uint8_t red = static_cast<uint8_t>(0x40 << n);
+        const uint16_t blue = static_cast<uint16_t>(0x400 << 4 * n);
+        cia[0].outside[0] = static_cast<uint8_t>(pad.pin6_low() ? cia[0].outside[0] & ~red : cia[0].outside[0] | red);
+        paula.buttons = static_cast<uint16_t>(pad.pin9_low() ? paula.buttons | blue : paula.buttons & ~blue);
+    }
 }
 
 // ---- the custom registers
@@ -321,6 +338,7 @@ void Machine::custom_write(const RrMemory &memory, uint16_t reg, uint16_t value)
     agnus.write(reg, value);
     if (hears(reg)) hear(memory, {agnus.h, reg, value, false});
     sound_requests(paula.write(reg, value));
+    if (reg == 0x034) follow_pads();
     if (reg == 0x036) preset(ports[0], value), preset(ports[1], value);
 }
 

@@ -23,6 +23,7 @@ public:
     Cia cia[2]{Cia{false}, Cia{true}};
     Keyboard keyboard;
     RrPort ports[2]{};
+    Pad pads[2];
     // Samples written to RrMemory's `samples` since the caller last set it to 0.
     uint32_t samples = 0;
     // Who had the bus in each clock of the line, as far as it has come: 1 is the CPU.
@@ -63,6 +64,9 @@ public:
     void video_write(uint16_t reg, uint16_t value) {
         if (heard < WRITES) writes[heard++] = {agnus.h, reg, value, false};
     }
+
+    // The lines of the pads after a change of their buttons, or of a pin a program drives.
+    void follow_pads();
 
     // The interrupt level the CPU sees now.
     int interrupt_level() const { return paula.interrupt_level(); }

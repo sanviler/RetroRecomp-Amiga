@@ -133,6 +133,12 @@ uint32_t rr_keyboard_lines(const RrKeyboard *k) { return chip(k).resets() | chip
 void rr_port_stick(RrPort *p, uint8_t held) { stick(*p, held); }
 void rr_port_mouse(RrPort *p, int8_t x, int8_t y) { mouse(*p, x, y); }
 void rr_port_preset(RrPort *p, uint16_t value) { preset(*p, value); }
+void rr_machine_pad(RrMachine *m, uint32_t second, int32_t there, uint8_t held) {
+    Pad &pad = chip(m).pads[second & 1];
+    if (!there) { pad = Pad{}; return; }
+    pad.there = true, pad.held = held;
+    chip(m).follow_pads();
+}
 uint16_t rr_port_read(const RrPort *p) { return position(*p); }
 
 size_t rr_machine_size() { return sizeof(Machine); }

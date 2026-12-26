@@ -84,6 +84,7 @@ struct RrAmigaSession {
     bool quit = false, no_keyboard = false;
     unsigned joy = 0, joy2 = 0;
     int mouse_left = 0, mouse_right = 0, port1_mode = 0, port1_joystick = 0;
+    bool cd32_pad = false;      // CD32 pads in the ports in place of the joysticks
     uint8_t keys[128] = {};
     std::vector<int16_t> samples, pcm; // the machine's room, and the last frame's sound
     std::vector<uint32_t> picture;
@@ -255,7 +256,8 @@ static bool fail(char *error, size_t size, const std::string &why) {
 }
 
 // The machine as WHDLoad's slave finds it, by RR's boot program: interrupts and DMA off, CIA-B's directions, both event counters running from 0, the
-// Blitter's word masks open. Written straight into the chips, so nothing of a program runs here; then the frame ends, as in RR. Returns its colour clocks.
+// Blitter's word masks open, every sprite in front of the playfields ($0024 in BPLCON2, as graphics.library leaves it: Alpha-1 counts on it). Written
+// straight into the chips, so nothing of a program runs here; then the frame ends, as in RR. Returns its colour clocks.
 static int64_t start_machine() {
     RrMachine *m = S->machine;
     (S->a1200 ? rr_machine_init_1200 : rr_machine_init)(m, 0, 0, BOOT_TICK, RR_AMIGA_AUDIO_RATE);
@@ -268,7 +270,7 @@ static int64_t start_machine() {
     rr_cia_write(b, 0, 0xF8), rr_cia_write(b, 1, 0xFF), rr_cia_write(b, 2, 0xC0), rr_cia_write(b, 3, 0xFF);
     for (int reg = 10; reg >= 8; reg--) rr_cia_write(a, (uint8_t)reg, 0), rr_cia_write(b, (uint8_t)reg, 0);
     for (uint16_t reg : {0x044, 0x046}) rr_agnus_write(rr_machine_agnus(m), reg, 0xFFFF);
-    rr_machine_video_write(m, 0x104, 0x0024); // the sprites' priority as graphics.library leaves it, in front of the playfields (as in RR's session)
+    rr_machine_video_write(m, 0x104, 0x0024);
     for (bool over = false; !over; clocks++) over = rr_machine_run(m, &S->memory, 1) & 8;
     if (S->model & NTSC) rr_machine_run(m, &S->memory, NTSC_START), clocks += NTSC_START;
     rr_machine_take_samples(m), rr_machine_next_frame(m);
@@ -444,6 +446,9 @@ static void set_ports() {
     const bool fire2 = S->joy & RR_AMIGA_JOY_FIRE, second2 = S->joy & RR_AMIGA_JOY_FIRE2;
     rr_cia_outside(rr_machine_cia(m, 0), (uint8_t)(0xFF ^ fire1 << 6 ^ fire2 << 7), 0xFF);
     rr_paula_buttons(rr_machine_paula(m), (uint16_t)(second1 << 10 | second2 << 14));
+    // The pad's order of the buttons: blue (Fire 2), red (Fire), then the session's five in theirs.
+    const auto pad = [](unsigned bits) { return (uint8_t)(!!(bits & RR_AMIGA_JOY_FIRE2) | !!(bits & RR_AMIGA_JOY_FIRE) << 1 | (bits & RR_AMIGA_JOY_CD32) / RR_AMIGA_JOY_YELLOW << 2); };
+    rr_machine_pad(m, 0, S->cd32_pad && S->port1_joystick, pad(S->joy2)), rr_machine_pad(m, 1, S->cd32_pad, pad(S->joy));
 }
 extern "C" void rr_amiga_joystick(RrAmigaSession *s, unsigned bits) {
     // Opposite directions at once, which no stick gives, are none.
@@ -453,8 +458,10 @@ extern "C" void rr_amiga_joystick(RrAmigaSession *s, unsigned bits) {
 extern "C" void rr_amiga_joystick2(RrAmigaSession *s, unsigned bits) {
     for (unsigned both : {3u, 12u}) if ((bits & both) == both) bits &= ~both;
     if (bits == s->joy2) return;
+    // Letting go of one of a CD32 pad's five other buttons is no use of the port (as in RR's session): a click in that very frame keeps it.
+    const bool used = ((bits ^ s->joy2) & ~RR_AMIGA_JOY_CD32) || (bits & ~s->joy2);
     s->joy2 = bits;
-    if (s->port1_mode != RR_AMIGA_PORT1_MOUSE) s->port1_joystick = 1;
+    if (used && s->port1_mode != RR_AMIGA_PORT1_MOUSE) s->port1_joystick = 1;
     set_ports();
 }
 extern "C" void rr_amiga_mouse(RrAmigaSession *s, int dx, int dy, int left, int right) {
@@ -467,10 +474,12 @@ extern "C" void rr_amiga_mouse(RrAmigaSession *s, int dx, int dy, int left, int 
 }
 extern "C" void rr_amiga_port1_mode(RrAmigaSession *s, int mode) {
     s->port1_mode = mode < RR_AMIGA_PORT1_FOLLOW || mode > RR_AMIGA_PORT1_JOYSTICK ? RR_AMIGA_PORT1_FOLLOW : mode;
-    if (s->port1_mode != RR_AMIGA_PORT1_FOLLOW) s->port1_joystick = s->port1_mode == RR_AMIGA_PORT1_JOYSTICK, set_ports();
+    if (s->port1_mode != RR_AMIGA_PORT1_FOLLOW) s->port1_joystick = s->port1_mode == RR_AMIGA_PORT1_JOYSTICK;
+    s->joy2 = 0, s->mouse_left = s->mouse_right = 0; // what is still held is pressed again by the next frame's inputs, and takes the port if it may (as in RR's session)
+    set_ports();
 }
 extern "C" int rr_amiga_port1_device(RrAmigaSession *s) { return s->port1_joystick; }
-extern "C" void rr_amiga_cd32_pad(RrAmigaSession *, int) {}     // two-button joysticks only
+extern "C" void rr_amiga_cd32_pad(RrAmigaSession *s, int on) { s->cd32_pad = on != 0, set_ports(); }
 extern "C" void rr_amiga_cpu_factor(RrAmigaSession *, int) {}   // the 68000's own speed only
 extern "C" void rr_amiga_keys(RrAmigaSession *s, const uint8_t held[128]) {
     for (unsigned k = 0; k < 128; k++) {
@@ -752,6 +761,8 @@ extern "C" int rr_amiga_snap_load(RrAmigaSession *s, const void *buffer, size_t 
     snap_parts(s, [&](void *p, size_t n) { if (n) memcpy(p, in, n); in += n; });
     s->frame = head.frame, s->joy = head.joy, s->joy2 = head.joy2, s->mouse_left = head.mouse_left, s->mouse_right = head.mouse_right, s->port1_joystick = head.port1_joystick;
     memcpy(s->keys, head.keys, sizeof s->keys);
+    // A port kept for one device stays its, whatever had it when the snapshot was taken.
+    if (s->port1_mode != RR_AMIGA_PORT1_FOLLOW && s->port1_joystick != (s->port1_mode == RR_AMIGA_PORT1_JOYSTICK)) s->port1_joystick = s->port1_mode == RR_AMIGA_PORT1_JOYSTICK, set_ports();
     s->fields = head.fields;
     s->cpu->load(head.cpu);
     // The Kickstart's copy is in the memory restored; a snapshot from before it was loaded has none.
@@ -763,10 +774,11 @@ extern "C" int rr_amiga_snap_load(RrAmigaSession *s, const void *buffer, size_t 
     return 1;
 }
 struct StateHead { char magic[16], abi[72], identity[72]; uint64_t size, checksum; };
-static StateHead state_head(const char *abi, const char *identity, const std::vector<uint8_t> &bytes) {
+// `abi`: the build (session/CMakeLists.txt); the model beside it, which a developer may change for the same build (RR_ECS).
+static StateHead state_head(uint32_t model, const char *abi, const char *identity, const std::vector<uint8_t> &bytes) {
     StateHead h{};
     memcpy(h.magic, STATE_MAGIC, sizeof h.magic);
-    snprintf(h.abi, sizeof h.abi, "%s", abi ? abi : ""), snprintf(h.identity, sizeof h.identity, "%s", identity ? identity : "");
+    snprintf(h.abi, sizeof h.abi, "%s-%u", abi ? abi : "", (unsigned)model), snprintf(h.identity, sizeof h.identity, "%s", identity ? identity : "");
     h.size = bytes.size();
     h.checksum = rr_wide_digest(1469598103934665603ull, bytes.data(), bytes.size());
     return h;
@@ -776,7 +788,7 @@ extern "C" int rr_amiga_state_save(RrAmigaSession *s, const char *path, const ch
     rr_amiga_snap_save(s, bytes.data(), bytes.size());
     const RrResloadHost none{};
     memcpy(bytes.data() + sizeof(SnapHead) + offsetof(RrResload, host), &none, sizeof none); // no address of this process in a file
-    const StateHead head = state_head(abi, identity, bytes);
+    const StateHead head = state_head(s->model, abi, identity, bytes);
     const std::string temporary = std::string(path) + ".tmp";
     FILE *f = open_file(temporary.c_str(), "wb");
     if (!f) return 4;
@@ -793,12 +805,13 @@ extern "C" int rr_amiga_state_load(RrAmigaSession *s, const char *path, const ch
     if (!f) return 1;
     StateHead head{};
     std::vector<uint8_t> bytes(rr_amiga_snap_bound(s));
+    const StateHead mine = state_head(s->model, abi, identity, {});
     const bool whole = fread(&head, sizeof head, 1, f) == 1;
-    const bool ours = whole && !memcmp(head.magic, STATE_MAGIC, sizeof head.magic) && !strncmp(head.abi, abi ? abi : "", sizeof head.abi) && !strncmp(head.identity, identity ? identity : "", sizeof head.identity);
+    const bool ours = whole && !memcmp(head.magic, mine.magic, sizeof head.magic) && !memcmp(head.abi, mine.abi, sizeof head.abi) && !memcmp(head.identity, mine.identity, sizeof head.identity);
     const bool ok = ours && head.size == bytes.size() && fread(bytes.data(), 1, bytes.size(), f) == bytes.size() && fgetc(f) == EOF;
     fclose(f);
     if (whole && !ours) return 2;
-    if (!ok || state_head(abi, identity, bytes).checksum != head.checksum) return 3;
+    if (!ok || state_head(s->model, abi, identity, bytes).checksum != head.checksum) return 3;
     return rr_amiga_snap_load(s, bytes.data(), bytes.size()) ? 0 : 3;
 }
 extern "C" uint64_t rr_amiga_digest(RrAmigaSession *s) {

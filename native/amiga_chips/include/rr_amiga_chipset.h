@@ -142,6 +142,8 @@ void rr_machine_take_window(RrMachine *m, uint16_t window[4]);          /* the b
 uint32_t rr_machine_wait_for_cia(RrMachine *m, const RrMemory *mem);    /* the CPU waits as for an access to a CIA, and makes none: the colour clocks that took */
 void rr_machine_end_overlay(RrMachine *m);                              /* the ROM never answers at 0 again, whatever CIA A's port says */
 void rr_machine_like_vamiga(RrMachine *m, int32_t on, int32_t mouse); /* for comparisons with vAmiga only, both off at the start. `on`: 2: super high resolution's colours only; 1: those, a Copper whose DMA comes on in an odd clock works in odd clocks, and a program cannot drive POTGOR's lines low; `mouse`, there is one in port 1: nor its left button's pin */
+/* A CD32 pad in port 1 or 2, or none: 1 blue, 2 red, 4 yellow, 8 green, 16 forward, 32 reverse, 64 play. It takes over the port's fire buttons: call it after rr_cia_outside and rr_paula_buttons. */
+void rr_machine_pad(RrMachine *m, uint32_t second, int32_t there, uint8_t held);
 uint32_t rr_machine_interrupt_level(const RrMachine *m);
 uint32_t rr_machine_owner(const RrMachine *m);                          /* who has the bus now: RrBus's `owner` */
 uint16_t rr_machine_dmaconr(const RrMachine *m);                        /* DMACONR as it is now, without a read's wait */
