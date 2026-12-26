@@ -35,7 +35,13 @@ In three more of the second row the comparison was cut short: with a programmed 
 Against vAmiga, 6,400 new random programs and scenes of the machine, Agnus and Denise, OCS and ECS, gave the same answer with both versions, line for line: 14 differ from vAmiga, of the rare kinds below.
 The authored install was equal to vAmiga's again, 3,000 frames on each of the four machines (OCS or ECS, 50 or 60 Hz), no instruction interpreted.
 
-So the figures below that name games were taken with the Rust version. The games were not converted again with this one.
+A second comparison with the Rust version, by another session of the AI: 30,300 more programs, no difference, and 3,400 under the compiler's address and undefined behaviour checks, no report.
+
+**The six Amiga 500 games below, converted again with this version** by Retro-Recomp 1.15.7 (`--amiga-core chips`), 26 December 2026, Linux: 14,400 frames against the conversion's vAmiga reference and 108,000 of random play against today's game (vAmiga).
+Picture, registers and resload calls equal in all of them, and the RAM in all but 186 frames of Turrican II: there the game blits from a pointer two bytes below address 0, on a machine with 512 KB of chip RAM. Our RAM repeats there, vAmiga gives another word. Six bytes, nothing on the screen;
+the Rust version does the same. In random play 0 to 61 % of the instructions were interpreted, past what the short conversion had seen. The Windows executables gave the same frames as the Linux ones under Wine, sound included (21,600 frames).
+
+The other figures below that name games, the ECS ones too, were taken with the Rust version.
 
 ## What was compared
 
@@ -169,6 +175,7 @@ Milliseconds per frame, 26 December 2026, one Linux cloud machine, clang; a PAL 
 | What | vAmiga | These chips, Rust | These chips, C++ |
 |---|---|---|---|
 | The authored install, whole player without a window, median of 5 runs, in turn | 2.18 | 8.29 | 3.90 |
+| The six games, whole player without a window, random play, median of 3 runs each | 1.58 to 1.67 | | 3.07 to 4.05 |
 | The chips alone on a busy random screen, Amiga 500 | | 5.0 | 2.0 |
 | The same with the ECS Denise | | 5.7 | 3.1 |
 
