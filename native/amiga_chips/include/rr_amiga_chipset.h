@@ -133,6 +133,7 @@ const uint8_t *rr_machine_owners(const RrMachine *m);                    /* the 
 uint32_t rr_machine_take_samples(RrMachine *m);                         /* how many are in `samples`; the next one goes to its start */
 RrAgnus *rr_machine_agnus(RrMachine *m);                                /* the chips inside */
 RrPaula *rr_machine_paula(RrMachine *m);
+RrDenise *rr_machine_denise(RrMachine *m);
 RrCia *rr_machine_cia(RrMachine *m, uint32_t second);
 RrKeyboard *rr_machine_keyboard(RrMachine *m);
 RrPort *rr_machine_port(RrMachine *m, uint32_t second);

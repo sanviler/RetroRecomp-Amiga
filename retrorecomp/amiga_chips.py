@@ -26,6 +26,7 @@ SWITCH = 'RETRO_RECOMP_AMIGA_CHIPS'     # a developer who runs Retro-Recomp from
 ECS = 'RR_ECS'  # the same developer sets it to 1 for the ECS Denise, which the reference (OCS) does not have; session.cpp reads it
 CHIPS = ASSETS / 'native/amiga_chips'
 PASSED_ON = ('title', 'variant', 'scan_level', 'frames', 'passes', 'amiga_kickstart', 'standard_override')       # the options the conversion takes from the batch
+ATTEMPTS = 3        # how many times the game is converted when others convert it too at the same moment
 MEASURED = 'Nothing was published, the present export is untouched. {result} What this core measured: {report}'
 
 
@@ -39,13 +40,23 @@ def offered() -> bool:
     return os.environ.get(SWITCH) == '1' and not getattr(sys, 'frozen', False) and (CHIPS / 'CMakeLists.txt').is_file()
 
 
+def slave_of(source) -> bytes:
+    """The install's WHDLoad slave, as the conversion takes it from the archive."""
+    from . import amiga_media, amiga_whdload
+    blob = source.data()
+    chosen = amiga_whdload.install(blob, choose=source.slave_path).slave_path
+    return amiga_media.extract(blob, next(member for member in amiga_media.members(blob) if member.name == chosen))
+
+
 def refused(source, kick) -> str:
     """Why this machine cannot take an install, '' when it can: said before the long part of the conversion."""
-    from .amiga_conversion import is_floppy
+    from .amiga_conversion import cd32_pad, is_floppy
     if is_floppy(source):
         return 'RR-Chips has no floppy drive yet.'
     if kick is not None:
         return 'RR-Chips has not run an install that needs a Kickstart yet.'
+    if cd32_pad(source, slave_of(source)):
+        return 'RR-Chips has no CD32 pads yet, and this install gets them.'
     return ''
 
 
@@ -111,6 +122,12 @@ def followed(row: dict) -> bool:
     return row['same_length'] and row['resload_match'] and not any(count for kind, count in row['frames_that_differ'].items() if kind != 'sound')
 
 
+def still_there(checks: Path) -> bool:
+    """Whether a conversion's work folder holds what it left there: each one starts by making a checks folder (qa-*), and they stay.
+    Asked under the folder's lock, which today's conversion of the same game takes too."""
+    return max(checks.parent.glob('qa-*'), key=lambda folder: folder.stat().st_mtime_ns) == checks
+
+
 def trial(path: Path, *, emit=print, **options) -> dict:
     """One game converted and measured on our machine. Returns the report, also written as `chips-report.json` in the work folder."""
     from . import amiga_kickstart
@@ -133,17 +150,31 @@ def trial(path: Path, *, emit=print, **options) -> dict:
         settings = {name: options[name] for name in PASSED_ON if options.get(name) is not None}
         asked = project / 'conversion.json'
         asked.write_text(json.dumps({'path': str(path), 'output': str(project / 'conversion'), **settings}, default=str), encoding='utf-8')
-        said = run_process([sys.executable, '-B', '-m', 'retrorecomp.amiga_chips', str(asked)], cwd=ROOT, capture_output=True, encoding='utf-8',
-                           errors='replace', timeout=4 * 3600, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                           env={**os.environ, 'RETRO_RECOMP_LIBRARY_DIR': str(home / 'library')})
-        (project / 'conversion.log').write_text(said.stdout + said.stderr, encoding='utf-8')
-        if said.returncode:
-            raise ConversionError('RR-Chips: the conversion it starts from failed: ' + (said.stderr.strip() or said.stdout.strip())[-1500:])
-        base = json.loads((project / 'conversion' / 'conversion-report.json').read_text(encoding='utf-8'))
-        checks = Path(base['qualification_directory'])
-        work = checks.parent
-        emit('Amiga (RR-Chips): building the same game on our machine.')
-        player = build_player(project / 'build', work.parent / 'vamiga' / 'Core/Components/CPU/Moira', work)
+        for attempt in range(ATTEMPTS):
+            if attempt:
+                emit('Amiga (RR-Chips): another conversion of this game came in between; converting it again.')
+            said = run_process([sys.executable, '-B', '-m', 'retrorecomp.amiga_chips', str(asked)], cwd=ROOT, capture_output=True, encoding='utf-8',
+                               errors='replace', timeout=4 * 3600, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+                               env={**os.environ, 'RETRO_RECOMP_LIBRARY_DIR': str(home / 'library')})
+            (project / 'conversion.log').write_text(said.stdout + said.stderr, encoding='utf-8')
+            if said.returncode:
+                raise ConversionError('RR-Chips: the conversion it starts from failed: ' + (said.stderr.strip() or said.stdout.strip())[-1500:])
+            base = json.loads((project / 'conversion' / 'conversion-report.json').read_text(encoding='utf-8'))
+            checks = Path(base['qualification_directory'])
+            work = checks.parent
+            # Its work folder is the one of every conversion of this game, and its lock was free since it ended: another may have written there.
+            with entry_lock(work / 'lock', timeout=3600):
+                if still_there(checks):
+                    emit('Amiga (RR-Chips): building the same game on our machine.')
+                    player = build_player(project / 'build', work.parent / 'vamiga' / 'Core/Components/CPU/Moira', work)
+                    inputs = project / 'inputs'
+                    shutil.rmtree(inputs, ignore_errors=True)
+                    inputs.mkdir()
+                    for route in base['final_checks']:
+                        shutil.copy2(work / f'inputs-{route["route"]}.txt', inputs / f'{route["route"]}.txt')
+                    break
+        else:
+            raise ConversionError('RR-Chips: other conversions of this game kept changing its work folder. Try again when they are over.')
         routes = []
         for route in base['final_checks']:
             name = route['route']
@@ -152,7 +183,7 @@ def trial(path: Path, *, emit=print, **options) -> dict:
             folder.mkdir(parents=True)
             exported = folder / player.name         # the game keeps its saves beside itself: a folder of its own for each run
             shutil.copy2(player, exported)
-            result = replay(exported, folder, route['frames'], work / f'inputs-{name}.txt', bool(route.get('ended_by_game')))
+            result = replay(exported, folder, route['frames'], inputs / f'{name}.txt', bool(route.get('ended_by_game')))
             reference = checks / f'reference-{name}'
             native, interpreted = result['native'], result['interpreted']
             routes.append({'route': name, **differences(folder / 'trace.tsv', reference / 'trace.tsv'),

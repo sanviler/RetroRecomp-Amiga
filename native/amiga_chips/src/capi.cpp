@@ -162,6 +162,7 @@ uint16_t rr_machine_dmaconr(const RrMachine *m) { return chip(m).dmaconr(); }
 const uint8_t *rr_machine_owners(const RrMachine *m) { return chip(m).owners; }
 uint32_t rr_machine_take_samples(RrMachine *m) { return std::exchange(chip(m).samples, 0u); }
 RrAgnus *rr_machine_agnus(RrMachine *m) { return reinterpret_cast<RrAgnus *>(&chip(m).agnus); }
+RrDenise *rr_machine_denise(RrMachine *m) { return reinterpret_cast<RrDenise *>(&chip(m).denise); }
 RrPaula *rr_machine_paula(RrMachine *m) { return reinterpret_cast<RrPaula *>(&chip(m).paula); }
 RrCia *rr_machine_cia(RrMachine *m, uint32_t second) { return reinterpret_cast<RrCia *>(&chip(m).cia[second & 1]); }
 RrKeyboard *rr_machine_keyboard(RrMachine *m) { return reinterpret_cast<RrKeyboard *>(&chip(m).keyboard); }

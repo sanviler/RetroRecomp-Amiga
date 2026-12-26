@@ -224,7 +224,8 @@ static bool fail(char *error, size_t size, const std::string &why) {
 }
 
 // The machine as WHDLoad's slave finds it, by RR's boot program: interrupts and DMA off, CIA-B's directions, both event counters running from 0, the
-// Blitter's word masks open. Written straight into the chips, so nothing of a program runs here; then the frame ends, as in RR. Returns its colour clocks.
+// Blitter's word masks open, every sprite in front of the playfields ($0024 in BPLCON2, as graphics.library leaves it: Alpha-1 counts on it). Written
+// straight into the chips, so nothing of a program runs here; then the frame ends, as in RR. Returns its colour clocks.
 static int64_t start_machine() {
     RrMachine *m = S->machine;
     rr_machine_init(m, 0, 0, BOOT_TICK, RR_AMIGA_AUDIO_RATE);
@@ -236,6 +237,7 @@ static int64_t start_machine() {
     rr_cia_write(b, 0, 0xF8), rr_cia_write(b, 1, 0xFF), rr_cia_write(b, 2, 0xC0), rr_cia_write(b, 3, 0xFF);
     for (int reg = 10; reg >= 8; reg--) rr_cia_write(a, (uint8_t)reg, 0), rr_cia_write(b, (uint8_t)reg, 0);
     for (uint16_t reg : {0x044, 0x046}) rr_agnus_write(rr_machine_agnus(m), reg, 0xFFFF);
+    rr_denise_write(rr_machine_denise(m), 0x104, 0x0024);
     int64_t clocks = BOOT_CLOCKS;
     for (bool over = false; !over; clocks++) over = rr_machine_run(m, &S->memory, 1) & 8;
     if (S->model & NTSC) rr_machine_run(m, &S->memory, NTSC_START), clocks += NTSC_START;
@@ -696,10 +698,11 @@ extern "C" int rr_amiga_snap_load(RrAmigaSession *s, const void *buffer, size_t 
     return 1;
 }
 struct StateHead { char magic[16], abi[72], identity[72]; uint64_t size, checksum; };
-static StateHead state_head(const char *abi, const char *identity, const std::vector<uint8_t> &bytes) {
+// `abi`: the build (session/CMakeLists.txt); the model beside it, which a developer may change for the same build (RR_ECS).
+static StateHead state_head(uint32_t model, const char *abi, const char *identity, const std::vector<uint8_t> &bytes) {
     StateHead h{};
     memcpy(h.magic, STATE_MAGIC, sizeof h.magic);
-    snprintf(h.abi, sizeof h.abi, "%s", abi ? abi : ""), snprintf(h.identity, sizeof h.identity, "%s", identity ? identity : "");
+    snprintf(h.abi, sizeof h.abi, "%s-%u", abi ? abi : "", (unsigned)model), snprintf(h.identity, sizeof h.identity, "%s", identity ? identity : "");
     h.size = bytes.size();
     h.checksum = rr_wide_digest(1469598103934665603ull, bytes.data(), bytes.size());
     return h;
@@ -709,7 +712,7 @@ extern "C" int rr_amiga_state_save(RrAmigaSession *s, const char *path, const ch
     rr_amiga_snap_save(s, bytes.data(), bytes.size());
     const RrResloadHost none{};
     memcpy(bytes.data() + sizeof(SnapHead) + offsetof(RrResload, host), &none, sizeof none); // no address of this process in a file
-    const StateHead head = state_head(abi, identity, bytes);
+    const StateHead head = state_head(s->model, abi, identity, bytes);
     const std::string temporary = std::string(path) + ".tmp";
     FILE *f = open_file(temporary.c_str(), "wb");
     if (!f) return 4;
@@ -726,12 +729,13 @@ extern "C" int rr_amiga_state_load(RrAmigaSession *s, const char *path, const ch
     if (!f) return 1;
     StateHead head{};
     std::vector<uint8_t> bytes(rr_amiga_snap_bound(s));
+    const StateHead mine = state_head(s->model, abi, identity, {});
     const bool whole = fread(&head, sizeof head, 1, f) == 1;
-    const bool ours = whole && !memcmp(head.magic, STATE_MAGIC, sizeof head.magic) && !strncmp(head.abi, abi ? abi : "", sizeof head.abi) && !strncmp(head.identity, identity ? identity : "", sizeof head.identity);
+    const bool ours = whole && !memcmp(head.magic, mine.magic, sizeof head.magic) && !memcmp(head.abi, mine.abi, sizeof head.abi) && !memcmp(head.identity, mine.identity, sizeof head.identity);
     const bool ok = ours && head.size == bytes.size() && fread(bytes.data(), 1, bytes.size(), f) == bytes.size() && fgetc(f) == EOF;
     fclose(f);
     if (whole && !ours) return 2;
-    if (!ok || state_head(abi, identity, bytes).checksum != head.checksum) return 3;
+    if (!ok || state_head(s->model, abi, identity, bytes).checksum != head.checksum) return 3;
     return rr_amiga_snap_load(s, bytes.data(), bytes.size()) ? 0 : 3;
 }
 extern "C" uint64_t rr_amiga_digest(RrAmigaSession *s) {

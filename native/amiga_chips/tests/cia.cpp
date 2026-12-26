@@ -147,6 +147,18 @@ TEST(keyboard_key_nobody_answered_comes_again) {
     SAME(desk.received(10000), -1);
 }
 
+TEST(keyboard_made_like_vamiga_with_ten_keys_waiting_loses_the_next) {
+    Desk desk(true);
+    for (uint8_t key = 0; key < 10; key++) desk.keyboard.key(key, true);
+    desk.keyboard.like_vamiga = true;
+    for (uint8_t key = 10; key < 30; key++) desk.keyboard.key(key, true);
+    for (int code = 0; code < 10; code++) {
+        SAME(desk.received(2000), code);
+        desk.answer();
+    }
+    SAME(desk.received(10000), -1);
+}
+
 TEST(keyboard_start_reports_the_keys_held) {
     Desk desk(false);
     desk.keyboard.key(0x64, true);

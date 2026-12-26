@@ -165,6 +165,7 @@ CIAs and keyboard:
   counts for a sprite's collision.
 - No disk (DMA, controller, its interrupts), no serial port, no paddles (POTxDAT). A write to VPOSW sets LOF and does not move the beam; VHPOSW does nothing.
 - No Kickstart has run on the machine. Not there either: Amiga 1200, multiplayer, CD32 pads, a faster CPU.
+  An install that gets CD32 pads today is refused, like a floppy game or one that needs a Kickstart.
 - The two filters follow the circuit's component values and are tested against its formula, within 3 %. They were not compared with vAmiga's or with a real Amiga. The change of rate is
   an average of the clocks of each sample.
 

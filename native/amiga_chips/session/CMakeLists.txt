@@ -33,12 +33,26 @@ if(RR_ECS)
 endif()
 target_link_libraries(session PUBLIC amiga_chips)
 
+# The quick-state key: a state is the bytes of the machine, so one of another build is refused, as with vAmiga's player. A changed file changes it at the next build.
+set(RR_STATE_INPUT "rr-chips-state|${CMAKE_SYSTEM_NAME}|${CMAKE_SYSTEM_PROCESSOR}|${CMAKE_SIZEOF_VOID_P}|${CMAKE_CXX_COMPILER_ID}|${CMAKE_CXX_COMPILER_VERSION}")
+file(GLOB RR_STATE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/../src/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/../include/*.h" "${RR_WHDLOAD}/*.c" "${RR_WHDLOAD}/*.h" "${RR_MOIRA}/*.cpp" "${RR_MOIRA}/*.h")
+if(RR_AMIGA_GENERATED)
+    list(APPEND RR_STATE_SOURCES "${RR_AMIGA_GENERATED}/steps/index.c")
+endif()
+foreach(RR_STATE_SOURCE IN LISTS RR_STATE_SOURCES)
+    file(SHA256 "${RR_STATE_SOURCE}" RR_STATE_HASH)
+    string(APPEND RR_STATE_INPUT "|${RR_STATE_HASH}")
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${RR_STATE_SOURCES})
+string(SHA256 RR_STATE_ABI "${RR_STATE_INPUT}")
+
 add_executable(player "${RR_NATIVE}/amiga_machine/amiga_player.c" "${RR_NATIVE}/retro_menu.c" "${RR_NATIVE}/platform_io.c")
 foreach(RR_KIT_FILE audio events input main menu options pointer ring timing video)
     target_sources(player PRIVATE "${RR_NATIVE}/hostkit/shell/rrhk_${RR_KIT_FILE}.c")
 endforeach()
 target_compile_options(player PRIVATE -O2 -w)
-target_compile_definitions(player PRIVATE RR_RECOMP_VERSION="rr-chips" RR_AMIGA_STATE_ABI="rr-chips-1" SDL_MAIN_HANDLED)
+target_compile_definitions(player PRIVATE RR_RECOMP_VERSION="rr-chips" RR_AMIGA_STATE_ABI="${RR_STATE_ABI}" SDL_MAIN_HANDLED)
 target_link_libraries(player PRIVATE session)
 set_target_properties(player PROPERTIES LINKER_LANGUAGE CXX)
 

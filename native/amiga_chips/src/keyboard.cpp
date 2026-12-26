@@ -40,7 +40,7 @@ void Keyboard::key(uint8_t raw, bool is_down) {
         up = !light;
     }
     if (starts && !like_vamiga && (state == State::SelfTest || state == State::Lost)) return;     // the start reports what is held then
-    if (count == static_cast<int>(std::size(typed)) - like_vamiga)
+    if (count >= static_cast<int>(std::size(typed)) - like_vamiga)          // more than nine when it was switched on with ten waiting
         overflow = !like_vamiga;
     else
         typed[count++] = static_cast<uint8_t>(key | up << 7);

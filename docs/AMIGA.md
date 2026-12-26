@@ -457,9 +457,9 @@ reference. The report (`.build/amiga-chips/<game>/chips-report.json`) also gives
 not equal to the hardware: where our chips follow the published description and vAmiga does not, the comparison runs them as vAmiga does.
 `tools/amiga_chips_selftest.py` does all this with an authored install, without a game or a ROM.
 
-What it takes: WHDLoad installs for the Amiga 500, PAL or NTSC, that need no Kickstart. `RR_ECS=1` gives the machine the ECS Denise (Amiga 500 Plus and 600), which the vAmiga
+What it takes: WHDLoad installs for the Amiga 500, PAL or NTSC, that need no Kickstart and get no CD32 pads; the others are refused with the reason. `RR_ECS=1` gives the machine the ECS Denise (Amiga 500 Plus and 600), which the vAmiga
 reference does not have: a program that asks which Denise it runs on may then part from it. Not there yet: the Amiga 1200, a Kickstart, floppy
-disks, multiplayer, CD32 pads. Its quick states are its own.
+disks, multiplayer, CD32 pads. Its quick states are its own, and those of another build are refused.
 
 ## 5. Licences
 
