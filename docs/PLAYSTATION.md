@@ -449,10 +449,16 @@ What it reads: every container of this machine, zipped or not, but a CloneCD ima
 several,
 with the version 3.0 BIOS of each region, or OpenBIOS. The boot program is translated from its entry and its JAL targets, nothing written for
 one title; the code a game loads later from the disc is seen on our routes, translated too and linked, and what is left runs on the engine's
-interpreter, counted. The routes skip the BIOS's introduction; one more run plays it, checks that the game is reached and counts it apart (the
-BIOS's shell has no translated code, so it is interpreted). Two corrections of ours are carried ([UPSTREAMS.md](UPSTREAMS.md)). A player's game always starts through
-that introduction and keeps the BIOS's own code for its services, so it interprets more than the routes, which start at the game on the engine's
-services. The first runs and what they measured are in the specialist's notes until a game can be published.
+interpreter, counted. The routes skip the BIOS's introduction; one more run plays it, checks that the game is reached and counts it apart. The program of
+that introduction, the BIOS's shell, is translated at each conversion from the player's own BIOS (`psxr_conversion.shell_record`): the engine has no
+translation of it for these three BIOS versions. Like the code of a disc, that translation runs only while the RAM holds the words it was made from.
+Two corrections of ours are carried ([UPSTREAMS.md](UPSTREAMS.md)). A player's game always starts through
+that introduction and keeps the BIOS's own code for its services, where the routes start at the game on the engine's services.
+
+One clock for translated and interpreted code: by default the engine gives its translated code an approximate clock, one cycle an instruction and nothing
+for the instruction cache, while its interpreter counts them. The same code then took another time once translated. Our builds switch that off
+(`PSX_NATIVE_CPU_SPANS`), so both count the same way: the way the engine's authors transcribed from Beetle PSX, not measured on a console. What is left
+between the two is where an interrupt is taken: at the end of a run of instructions in translated code, at any instruction in the interpreter. The first runs and what they measured are in the specialist's notes until a game can be published.
 
 Its game opens in Retro-Recomp's own window (`native/psxr_machine/psxr_main.c` over the host kit; the engine's front end never opens): picture at
 1x, two pads with their sticks and rumble, sound, the kit's menus, and the memory card of port 1 as a raw `.mcr` file. That file is in
@@ -479,6 +485,11 @@ start: the engine ends the program, which then says that it stopped); whether a 
 that was in the drive, which is put back with it, and a digest. It is a file for this disc in `datas/psxrecomp/states`; a state of the other core,
 one the engine says it cannot read, or a damaged one is refused and the game goes on. The memory card is not in it. The engine takes and gives back a
 state only at a point where its translated code can start again, near the frame asked and not at the very cycle.
+
+A conversion of a game of several discs checks each disc after the first (`disc_check`): in the game a player opens, the key of Change disc puts it in the
+drive in the first seconds; a start on it, as Restart makes one, then plays a route and must do what the checked build did on the same route. The code that disc
+loads is seen, translated and counted as the first one's. The boot program is translated from the first disc alone: another disc that holds another program
+runs what differs on the interpreter, counted.
 
 A conversion checks two things of every load, twice in one run and once in another process (`state_check`), and stops if either is false. At the instant
 the console is back, before one instruction runs, each of its parts is the one that was saved: the RAM and the video RAM, read where the engine keeps

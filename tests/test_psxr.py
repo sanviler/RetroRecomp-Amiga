@@ -661,9 +661,9 @@ class Licences(unittest.TestCase):
 class WholeTrial(unittest.TestCase):
     """`trial` from end to end with the tools, the engine and the games stood in for: which build is played, and what is compared."""
 
-    def tried(self, level='standard', *, obeys=True, window=None):
+    def tried(self, level='standard', *, obeys=True, window=None, discs=1, started_on=None, changed=None):
         from retrorecomp import conversion_common, core, library, paths, platforms, psx
-        self.played = []
+        self.played, self.sheets, self.changed = [], [], []
 
         def run(args, **options):
             words = [str(word) for word in args]
@@ -684,14 +684,19 @@ class WholeTrial(unittest.TestCase):
 
         def route(executable, project, bios, folder, frames, script, skipped, **options):
             self.assertEqual(executable.read_bytes(), b'checked')
+            self.sheets.append((folder.parent.name, folder.name, options['sheet']) if 'sheet' in options else ())
             trace(folder, frames, psxr_conversion.route_segments(script, frames, skipped)[1])
             return {'bios_run': 'OpenBIOS', 'interpreted_entries': [], 'native_entries': 1, 'interpreted_opcodes': 0, 'interpreter_percent': 0.0}
 
         def in_the_window(executable, folder, frames, script, skipped, files):
             self.played.append(executable.read_bytes())
             trace(folder, frames, True, window or 'same')
-            return {}
-        item = SimpleNamespace(path=Path('disc.cue'), title='Game', sha256='ab' * 32, serial='SLUS-00001')
+            return {'disc': started_on or int(files.get('RR_PSXR_DISC', 1)), 'native_entries': 5, 'interpreted_opcodes': 1}
+
+        def change(executable, folder, option, answer, frames, timeout, *more, **environment):
+            self.changed.append((executable.read_bytes(), option, more))
+            return SimpleNamespace(returncode=0), '' if changed == 0 else json.dumps({'disc': changed or int(more[0]), 'presses': 1, 'key_checked': True})
+        item = SimpleNamespace(path=Path('disc.cue'), title='Game', sha256='ab' * 32, serial='SLUS-00001', discs=[SimpleNamespace(exe_sha256='a')] * discs)
         with tempfile.TemporaryDirectory() as folder, patch.object(paths, 'ROOT', Path(folder)), \
                 patch.multiple(psx, read_input=lambda path: item, video_mode=lambda path: 'ntsc', bios_for=lambda *a: None), \
                 patch.multiple(core, run=run, toolchain=lambda: ('cmake', 'Ninja')), \
@@ -699,7 +704,7 @@ class WholeTrial(unittest.TestCase):
                 patch.object(library, 'entry_lock', lambda *a, **k: MagicMock()), \
                 patch.multiple(psxr_engine, tools=lambda emit: (Path(folder), Path(folder)), bios_code=lambda *a: Path('bios'), notices=lambda engine: '',
                                cache=lambda: Path('cache'), cmake_values=lambda cache: [], check_link_inputs=lambda *a: None, revision=lambda: 'pin'), \
-                patch.multiple(psxr_conversion, write_discs=lambda *a: ['disc1.cue'], boot_program=lambda path: ('SLUS_000.01', program([0])), \
+                patch.multiple(psxr_conversion, write_discs=lambda *a: [f'disc{n}.cue' for n in range(1, discs + 1)], hidden_game=change, boot_program=lambda path: ('SLUS_000.01', program([0])), \
                                translated=lambda *a: {}, overlay_code=lambda *a: (None, {}), introduction=lambda *a: {}, run_route=route, run_window=in_the_window,
                                state_check=lambda *a: {'same': True}, input_check=lambda game, folder, files: {'with_a_key': 31, 'skipped': 0, 'pressed_in': game.read_bytes().decode()}):
             return psxr_conversion.trial(Path('disc.cue'), scan_level=level, emit=lambda text: None)
@@ -710,6 +715,25 @@ class WholeTrial(unittest.TestCase):
         self.assertEqual(self.played, [b'played'])
         self.assertEqual(report['our_window']['same_console']['the_presses_act_by_frame'], 720)
         self.assertRaisesRegex(ConversionError, r'not the checked one by frame 60 \(RAM\)', self.tried, window='other')
+
+    def test_the_other_discs_are_changed_to_started_and_compared(self):
+        report = self.tried('quick', discs=2)
+        self.assertEqual(self.sheets[:4], [('observation', 'play', ''), ('observation', 'disc-2', 'disc2.cue'), ('routes', 'play', ''), ('routes', 'disc-2', 'disc2.cue')])
+        self.assertEqual(self.changed, [(b'played', '--disc-check', ('2',))])
+        row, = report['disc_changes']
+        self.assertEqual((row['disc'], row['route'], row['started_on_it'], row['interpreted_opcodes']), (2, 'disc-2', True, 1))
+        self.assertEqual(self.tried('quick')['disc_changes'], [])
+        self.assertEqual(report['final_checks'][1]['against_the_interpreter']['first_difference'], dict.fromkeys(('instructions', 'RAM', 'sound', 'pictures')))
+
+    def test_where_translated_code_parts_from_the_interpreter_is_counted(self):
+        interpreted = {60: ('10', '5', 'r', 's', 'p'), 120: ('20', '9', 'r2', 's2', 'p2'), 180: ('30', '9', 'r3', 's3', 'p3')}
+        translated = {60: ('15', '0', 'r', 's', 'p'), 120: ('29', '0', 'other', 's2', 'p2'), 180: ('38', '0', 'r3', 's3', 'p3'), 240: ('0', '0', '', '', '')}
+        self.assertEqual(psxr_conversion.parted(interpreted, translated),
+                         {'compared_up_to_frame': 180, 'first_difference': {'instructions': 180, 'RAM': 120, 'sound': None, 'pictures': None}})
+        self.assertEqual(psxr_conversion.parted({}, translated)['compared_up_to_frame'], 0)
+        self.assertRaisesRegex(ConversionError, 'disc 2 is not in the drive after a disc change \\(1', self.tried, 'quick', discs=2, changed=1)
+        self.assertRaisesRegex(ConversionError, 'the game stopped', self.tried, 'quick', discs=2, changed=0)
+        self.assertRaisesRegex(ConversionError, 'started on disc 1 after a change to disc 2', self.tried, 'quick', discs=2, started_on=1)
 
     def test_a_build_that_keeps_the_diagnostics_stops_the_conversion(self):
         self.assertRaisesRegex(ConversionError, 'diagnostics', self.tried, obeys=False)
@@ -904,6 +928,43 @@ class Captures(unittest.TestCase):
         self.assertEqual(row['executed_pcs'], ['0x80114004', '0x80114008'])
 
 
+class Shell(unittest.TestCase):
+    """The introduction of the BIOS, given to the overlay tool from the player's image (a made-up one here)."""
+
+    def image(self, words: dict):
+        shell = [0] * (psxr_conversion.SHELL_BYTES // 4)
+        for address, word in words.items():
+            shell[(address - 0x80030000) // 4] = word
+        return b'k' * 0x18000 + struct.pack(f'<{len(shell)}I', *shell) + b'after'
+
+    def test_the_functions_are_those_the_image_names(self):
+        image = self.image({
+            0x80030000: 0x0C00C010, 0x80030004: 0x0C001000,                                     # JAL 80030040; JAL 80004000, the kernel's
+            0x80030010: 0x3C048003, 0x80030014: 0, 0x80030018: 0x24840080,                      # lui a0, 8003; addiu a0, a0, 80: 80030080
+            0x80030020: 0x3C058004, 0x80030024: 0x24A5FF00,                                     # lui a1, 8004; addiu a1, a1, -100: 8003FF00
+            0x80030078: 0x03E00008, 0x8003FEF8: 0x03E00008, 0x800300F8: 0x03E00008,             # a function ends just before 80030080, 8003FF00, 80030100
+            0x80030200: 0x80030100, 0x80070000: 0x80030300, 0x800302F8: 0x03E00008,             # a table in the code, one far behind it
+            0x80070004: 0x80030204, 0x80070008: 0x80030301})                                    # not behind a function's end; not an instruction
+        row = psxr_conversion.shell_record(image)
+        self.assertEqual(row['function_entry_pcs'], ['0x80030000', '0x80030040', '0x80030080', '0x80030100', '0x80030300', '0x8003FF00'])
+        self.assertEqual((row['load_addr'], row['size'], row['dispatch_entry_pcs']), ('0x80030000', 0x2B000, ['0x80030000']))
+        self.assertEqual(base64.b64decode(row['bytes_b64']), image[0x18000:0x18000 + 0x2B000])
+
+    def test_it_is_translated_even_when_the_disc_brought_no_code(self):
+        given = {}
+
+        def tool(command, **_):
+            given['records'] = json.loads(Path(command[command.index('--captures') + 1]).read_text(encoding='utf-8'))
+        shell = psxr_conversion.shell_record(self.image({0x80030000: 0x0C00C010}))
+        with tempfile.TemporaryDirectory() as folder, patch('retrorecomp.core.run', tool), patch.object(psxr_conversion.psxr_engine, 'tool', lambda *a: 'x'), \
+                patch('retrorecomp.platforms.cmake_target_args', lambda: []):
+            place = Path(folder)
+            made = [psxr_conversion.overlay_code(place, place, place, place / 'none.json', (), place / 'log', given_shell) for given_shell in (None, shell)]
+        self.assertEqual(made[0], (None, {'captured_images': 0, 'captured_bytes': 0}))          # the free BIOS: no introduction to translate
+        self.assertEqual((made[1][1]['captured_images'], made[1][1]['bios_introduction_functions']), (0, 2))
+        self.assertEqual(given['records'], [shell])
+
+
 class Programs(unittest.TestCase):
     def test_the_starting_points_come_from_the_program(self):
         exe = program([0x0C004010, 0, 0x0C004000 | 0x1FF, 0x0C000000, 0x03E00008])
@@ -915,6 +976,7 @@ class Programs(unittest.TestCase):
         text = psxr_conversion.project_cmake(Path('C:/e'), Path('C:/p'), 'SLUS_000.01', Path('C:/sdl'), Path('C:/b'), {'SCPH5501': Path('C:/my/bios.bin')}, checked=True)
         self.assertIn('set(PSXRECOMP_BIOS_SCPH5501_IMAGE "C:/my/bios.bin" CACHE FILEPATH "" FORCE)', text)
         self.assertIn('"OpenBIOS;SCPH5501"', text)
+        self.assertIn('set(PSX_NATIVE_CPU_SPANS OFF CACHE BOOL "" FORCE)', text)          # translated and interpreted code: one clock
         free = psxr_conversion.project_cmake(Path('C:/e'), Path('C:/p'), 'SLUS_000.01', Path('C:/sdl'), Path('C:/b'), {}, checked=True)
         self.assertIn('set(PSXRECOMP_BIOS_STEMS "OpenBIOS" ', free)
         self.assertEqual(psxr_conversion.linked_bioses('x\n-- BIOS backends linked: OpenBIOS;SCPH5501\n'), {'OpenBIOS', 'SCPH5501'})

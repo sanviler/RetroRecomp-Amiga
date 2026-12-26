@@ -354,6 +354,33 @@ static void input_check(bool pressed) {
     ++check_at;
 }
 
+/* --disc-check FILE DISC, a hidden run: Change disc's key posted as a player presses it, once for each disc on the way to that one, and DISC_WAIT
+ * frames later the disc that is in the drive (one JSON line). Restart then starts a console on it: START_DISC, a run of its own in the conversion. */
+enum { DISC_FROM = 300, DISC_WAIT = 120 };
+static FILE *disc_log;
+static int disc_wanted;
+static void finish(int status);
+static void disc_check(void) {
+    static uint64_t from;
+    static int presses;
+    static bool posted, unknown;
+    if (!disc_log || !fntrace_is_game_started()) return;
+    if (!from) from = frame + DISC_FROM;
+    if (frame < from) return;
+    const SDL_Scancode key = rrhk_ui()->keys[0][DISC];
+    const unsigned at = (unsigned)((frame - from) % DISC_WAIT);
+    if (!at && cdrom_disc_selected() != disc_wanted) {
+        posted = key != SDL_SCANCODE_UNKNOWN && post_key(key, true);
+        if (!posted) { unknown = true; change_disc(); }         /* the key's place on this keyboard is not known: the change is checked without it */
+        ++presses;
+    } else if (at == 2 && posted) posted = !post_key(key, false);
+    else if (at == DISC_WAIT - 1 && (cdrom_disc_selected() == disc_wanted || presses >= cdrom_disc_roster_count())) {
+        fprintf(disc_log, "{\"disc\":%d,\"discs\":%d,\"presses\":%d,\"key_checked\":%s,\"frames\":%llu}\n", cdrom_disc_selected(), cdrom_disc_roster_count(), presses,
+                unknown ? "false" : "true", (unsigned long long)frame);
+        finish(0);
+    }
+}
+
 /* --state-check FILE, a hidden run: F8 and F9 posted as a player presses them, and what the console did in the STATE_FRAMES frames after the save
  * and after each load, a line a frame (« run frame RAM picture », 0 for a picture when the display is off: run 0 follows the save, 1 and 2 a load).
  * Before them, the console itself, part by part, at the instant it was saved and the instant each load put it back (state_parts). A run that finds a state at its start only loads it: another process. The converter compares the runs (psxr_conversion.state_check). */
@@ -626,6 +653,7 @@ static void finish(int status) {
     controls_log(true);
     if (check) fclose(check);
     if (states_log) fclose(states_log);
+    if (disc_log) fclose(disc_log);
     char disc[8];
     snprintf(disc, sizeof disc, "%d", cdrom_disc_selected());
     _putenv_s(START_DISC, disc);        /* the new program's, not this one's */
@@ -661,6 +689,7 @@ static void end_frame(void) {
     follow_frame_rate();
     follow_state();
     state_check();
+    disc_check();
     input_check(false);
     if (!rrhk_frame_done()) finish(check && (check_bad || check_at < 2 * CONTROLS) ? 5 : 0);
     feed_pads();
@@ -796,7 +825,11 @@ int main(int argc, char *argv[]) {
         state_from = strtoull(argv[3], NULL, 10);
         if (!getenv("RETRORECOMP_HOST_TEST_FRAMES") || !(states_log = fopen(argv[2], "wb"))) return 2;
     }
-    else if (argc != 1) { fprintf(stderr, "Usage: %s [--report FILE | --input-check FILE | --state-check FILE FRAME]\n", argv[0]); return 2; }
+    else if (argc == 4 && !strcmp(argv[1], "--disc-check")) {
+        disc_wanted = atoi(argv[3]);
+        if (!getenv("RETRORECOMP_HOST_TEST_FRAMES") || !(disc_log = fopen(argv[2], "wb"))) return 2;
+    }
+    else if (argc != 1) { fprintf(stderr, "Usage: %s [--report FILE | --input-check FILE | --state-check FILE FRAME | --disc-check FILE DISC]\n", argv[0]); return 2; }
     if (!own_folder() || !describe_game()) {
         refuse("The game needs the folder \"disc\" beside it, with its disc and bios.bin, and a folder it can write in.");
         return 3;
