@@ -1,4 +1,4 @@
-// The Rust Alice against vAmiga's, colour clock by colour clock, on random screens (MIT). vAmiga is only driven and observed.
+// Our Alice against vAmiga's, colour clock by colour clock, on random screens (MIT). vAmiga is only driven and observed.
 #include "aga_oracle.h"
 #include "rr_amiga_chipset.h"
 using namespace vamiga;
@@ -18,7 +18,7 @@ struct Write {
 };
 constexpr size_t RAM = 2048 * 1024;
 static Oracle o;
-static RrAgnus *rust;
+static RrAgnus *ours;
 static std::vector<u8> ram(RAM);
 static uint64_t clocks, used;
 static int verbose;
@@ -44,16 +44,16 @@ static std::string run(const std::vector<Write> &w, uint64_t length) {
                 moves.push_back(why);
             }
             o.poke(w[n].reg, w[n].value);
-            rr_agnus_write(rust, w[n].reg, fault && w[n].reg == 0x92 && t < 227 ? w[n].value ^ 8 : w[n].value);
+            rr_agnus_write(ours, w[n].reg, fault && w[n].reg == 0x92 && t < 227 ? w[n].value ^ 8 : w[n].value);
             n++;
         }
         // The reference clears a line's record at its end: this clock's place is emptied first.
         o.clock();
         RrBus m;
-        rr_agnus_clock(rust, ram.data(), RAM, &m);
+        rr_agnus_clock(ours, ram.data(), RAM, &m);
         clocks++;
         const int h = (int)a.pos.h, v = (int)a.pos.v, own = (int)a.busOwner[h];
-        const u32 beam = rr_agnus_beam(rust);
+        const u32 beam = rr_agnus_beam(ours);
         Rec r{v, h, own, (int)m.owner, own ? a.busAddr[h] : 0, m.address, own ? a.busData[h] : (u16)0, m.data};
         memmove(hist, hist + 1, sizeof hist - sizeof *hist);
         hist[15] = r;
@@ -80,7 +80,7 @@ static std::string run(const std::vector<Write> &w, uint64_t length) {
             odd++;
             return "";
         } // vAmiga's Copper on an odd clock: the hardware has none
-        if (bad && (rr_agnus_flags(rust) & 3) != 3 &&
+        if (bad && (rr_agnus_flags(ours) & 3) != 3 &&
             ((own >= 8 && own < 16) || ((own < 16 || own > 23) && m.owner >= 16 && m.owner < 24))) {
             outside++;
             return "";
@@ -90,7 +90,7 @@ static std::string run(const std::vector<Write> &w, uint64_t length) {
             return "";
         } // sprites in the vertical blanking
         if (bad) {
-            snprintf(why, sizeof why, "%s at clock %llu line %d (%x) h %x: vA %s %x %04x, rust %u %x %04x [beam %x]", bad,
+            snprintf(why, sizeof why, "%s at clock %llu line %d (%x) h %x: vA %s %x %04x, ours %u %x %04x [beam %x]", bad,
                      (unsigned long long)t, v, v, h, BusOwnerEnum::key((BusOwner)own), r.a1, r.d1, m.owner, m.address, m.data, beam);
             std::string s = why;
             if (verbose)
@@ -115,16 +115,16 @@ int main(int argc, char **argv) {
     const int kind = argc > 1 ? atoi(argv[1]) : 0;
     const uint64_t n = argc > 2 ? strtoull(argv[2], 0, 10) : 50, first = argc > 3 ? strtoull(argv[3], 0, 10) : 0;
     verbose = getenv("V") != nullptr;
-    fault = argc > 4; // any fourth argument: the Rust side gets a wrong first DDFSTRT, to see that the check notices
+    fault = argc > 4; // any fourth argument: our side gets a wrong first DDFSTRT, to see that the check notices
     o.start();
-    rust = (RrAgnus *)calloc(1, rr_agnus_size());
+    ours = (RrAgnus *)calloc(1, rr_agnus_size());
     uint64_t differ = 0;
     for (uint64_t i = first; i < first + n; i++) {
         Rnd r{(i + 1) * 0x9e3779b97f4a7c15ull + kind};
         for (int k = 0; k < 4; k++)
             r();
         o.restart();
-        rr_alice_init(rust, (uint16_t)o.agnus->pos.v, (uint16_t)o.agnus->pos.h);
+        rr_alice_init(ours, (uint16_t)o.agnus->pos.v, (uint16_t)o.agnus->pos.h);
         std::string note;
         uint64_t length = 0;
         auto w = scene(kind, r, length, note);

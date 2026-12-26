@@ -1,6 +1,6 @@
 ## Commodore Amiga 1200: RR-Chips takes the AGA chips (1.15.7), no stamp moves
 
-Nothing changes for a player: vAmiga stays the Amiga 1200's core and the only one offered. The Amiga's second core in development learns Alice, Lisa and the 68EC020's bus:
+Nothing changes for a player: vAmiga stays the Amiga 1200's core and the only one offered. The Amiga's second core in development learns Alice, Lisa and the 68EC020's bus, in C++ like the rest of it:
 a developer who sets `RETRO_RECOMP_AMIGA_CHIPS=1` can now build and measure an Amiga 1200 WHDLoad install with it, one that needs a Kickstart 3.1 included; no game of it is
 published ([AMIGA.md](AMIGA.md)). Its development players refuse the quick states of an earlier build.
 

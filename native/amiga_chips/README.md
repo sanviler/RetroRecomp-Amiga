@@ -1,6 +1,6 @@
-# The Amiga's OCS, ECS and AGA chips in Rust (RR-Chips)
+# The Amiga's OCS, ECS and AGA chips in C++ (RR-Chips)
 
-The Amiga's second core, in development and offered to no player (`retrorecomp/machine_cores.py`, [AMIGA.md](../../docs/AMIGA.md)). One small MIT library of our own, no
+The Amiga's second core, in development and offered to no player (`retrorecomp/machine_cores.py`, [AMIGA.md](../../docs/AMIGA.md)). One small MIT library of our own in C++20, no
 dependency, with a C interface (`include/rr_amiga_chipset.h`): Agnus (OCS/ECS, PAL and NTSC) or the Amiga 1200's Alice with their Copper and their Blitter, Denise (OCS/ECS) or Lisa, Paula with the Amiga 500's two filters, the two
 CIAs, the keyboard and the control ports, and `machine`, which joins them with the memory map and the CPU's bus. Written with an AI (Claude) for Lorenzo Castelletta.
 
@@ -14,13 +14,34 @@ These chips are emulated, clock by clock, in our own code: they are not a transl
 
 ## Try it
 
-- `cargo test`: fifty-eight short tests, no other tool needed.
-- `cargo run --release --example screen -- screen.bmp`: a whole screen by Agnus and Denise together: two playfields, a sky the Copper changes line by line, sprites, a high
-  resolution band. `--example tune -- tune.wav`: twenty seconds of a tune of our own, played by Agnus and Paula. `bus` and `picture` draw one chip's work each, `fine` the ECS's super high resolution.
-- `python -B tools/amiga_chips_selftest.py` (from Retro-Recomp's root): an authored WHDLoad install, no game and no ROM, converted and played on vAmiga's machine and on ours; `--a1200` for the Amiga 1200.
+- `python -B tools/amiga_chips_selftest.py --chips-only` (from Retro-Recomp's root): the chips' own tests, sixty-one short ones, with nothing but CMake and a compiler.
+- The same without `--chips-only`: an authored WHDLoad install, no game and no ROM, converted and played on both machines; `--a1200` for the Amiga 1200.
 - `python -B check/run.py --rr <Retro-Recomp source folder>`: each chip and the whole machine against vAmiga (Retro-Recomp's pinned one) on random scenes and programs. It writes
   only in `--work`. `--scenes` and `--first` choose how many scenes, and which. The numbers name the same scenes with clang only: GCC works out a call's arguments in another order.
 - A game: set `RETRO_RECOMP_AMIGA_CHIPS=1` and convert it with `--amiga-core chips`. It is measured and not published. An install whose name says NTSC gets the 60 Hz machine; `RR_ECS=1` gives any of them the ECS Denise. For an Amiga 1200 install: `--a1200-core chips`.
+
+## Two versions, one behaviour
+
+The chips were first written in Rust (24 to 26 December 2026) and compared with vAmiga and with games in that form. Then they were rewritten in C++, so that a game needs no other compiler than the one Retro-Recomp ships,
+and the Rust version, which is no longer here, was the reference: the same random programs on both, 26 December 2026, Linux, clang. After every one of them, and while it ran, the bus, what the CPU read and waited, the registers, interrupts, collisions,
+picture, sound samples and the RAM had to be the same.
+
+| What | Programs | Values compared | Differ |
+|---|---|---|---|
+| The plain translation | 12,750 | 7.8 billion | 0 |
+| The faster one that is here (the last 1,700 with exactly this code) | 6,800 | 4.1 billion | 0 |
+
+In three more of the second row the comparison was cut short: with a programmed beam and bitplanes in every slot the CPU can wait for the bus for longer than the test allows, in Rust as in C++.
+Against vAmiga, 6,400 new random programs and scenes of the machine, Agnus and Denise, OCS and ECS, gave the same answer with both versions, line for line: 14 differ from vAmiga, of the rare kinds below.
+The authored install was equal to vAmiga's again, 3,000 frames on each of the four machines (OCS or ECS, 50 or 60 Hz), no instruction interpreted.
+
+A second comparison with the Rust version, by another session of the AI: 30,300 more programs, no difference, and 3,400 under the compiler's address and undefined behaviour checks, no report.
+
+**The six Amiga 500 games below, converted again with this version** by Retro-Recomp 1.15.7 (`--amiga-core chips`), 26 December 2026, Linux: 14,400 frames against the conversion's vAmiga reference and 108,000 of random play against today's game (vAmiga).
+Picture, registers and resload calls equal in all of them, and the RAM in all but 186 frames of Turrican II: there the game blits from a pointer two bytes below address 0, on a machine with 512 KB of chip RAM. Our RAM repeats there, vAmiga gives another word. Six bytes, nothing on the screen;
+the Rust version does the same. In random play 0 to 61 % of the instructions were interpreted, past what the short conversion had seen. The Windows executables gave the same frames as the Linux ones under Wine, sound included (21,600 frames).
+
+The other figures below that name games, the ECS ones too, were taken with the Rust version.
 
 ## What was compared
 
@@ -35,8 +56,8 @@ All with vAmiga, on Linux with clang, 24 December 2026, on scenes never run befo
 | Keyboard with answers of every length; control ports | 1,000; 100,000 readings | 0 | bit |
 | The whole machine: random 68000 programs, seven kinds | 28,000 | 5 | instruction: registers, status, prefetch, clock; who has the bus; pixel; the RAM at the end |
 
-- The scenes that differ are rare cases of bitplane DMA turned on in mid-line, Copper writes in the clock something else looks, and the left edge of the visible picture. Faults planted on the
-  Rust side were noticed: 20 programs of 20, 12 to 20 scenes of 20 by kind.
+- The scenes that differ are rare cases of bitplane DMA turned on in mid-line, Copper writes in the clock something else looks, and the left edge of the visible picture. Faults planted on our
+  side were noticed: 20 programs of 20, 12 to 20 scenes of 20 by kind.
 - **Games** (the player's own installs, nothing of them is here): Rick Dangerous, Lotus Turbo Challenge 2, Shadow of the Beast, Turrican II, Pinball Dreams and Stunt Car Racer, converted by
   Retro-Recomp 1.15.6. Picture, RAM and registers of every frame, and the resload calls, equal to the conversion's vAmiga reference: 187,200 frames with the translated game, 180,000 with the
   interpreted CPU. Then on Windows 11, 43,200 frames, the same as on Linux. Lorenzo played all six there and found them good (25 December 2026).
@@ -85,7 +106,7 @@ sprites vanish or are cut. Crime Wave's reads a word at an odd address, which a 
 
 ## The Amiga 1200
 
-`rr_machine_init_1200` (`Machine::amiga_1200`) makes the other machine: Alice (`agnus.rs`, `copper.rs`, `lib.rs`: fetches of one, two and four words, eight planes, scan doubling), Lisa (`lisa.rs`: 256 colours of 24 bits, HAM8, the extended scroll and window, wide
+`rr_machine_init_1200` (`Machine::make_1200`) makes the other machine: Alice (`agnus.cpp`, `copper.cpp`, `blitter.cpp`: fetches of one, two and four words, eight planes, scan doubling), Lisa (`lisa.cpp`: 256 colours of 24 bits, HAM8, the extended scroll and window, wide
 sprites, super high resolution), the same Paula and CIAs, and the bus as a 68EC020 at 14 MHz sees it. PAL only. The CPU is Moira's 68EC020 with its instruction cache.
 
 **References.** vAmiga, whose own manual calls its AGA part incomplete; and Amiberry 8.6.0, looked at from outside with programs of our own, where vAmiga leaves something out or the two disagree: BPLCON4, half-brite, HAM6 and dual playfields with AGA's banks, late sprite words, the Blitter's
@@ -96,16 +117,24 @@ Random scenes and programs, « like vAmiga », in this repository, Linux, 26 Dec
 | What | Run | Differ | Compared at every |
 |---|---|---|---|
 | Alice: scenes, six kinds | 360 | 0 | clock |
-| Lisa: scenes, six kinds | 360 | 2 | pixel |
+| Lisa: scenes, six kinds | 360 | 5 | pixel |
 | The whole Amiga 1200: random 68EC020 programs, seven kinds | 420 | 2 | instruction |
 
-- Those that differ are of the kinds where registers are written at any moment. Longer runs before the move, 2,400 scenes each: 3 for Alice, 17 for Lisa; about 2,000 programs for the machine, one kind among them with differences. The first differences were not worked out one by one.
+On 1,140 others the Rust version and this one gave the same answer, line for line: 4 differ (GCC; the numbers name other scenes with clang).
+
+**This version and the Rust one**, the same random programs and scenes on both, 26 December 2026, Linux, clang: 10,800 of the Amiga 1200 (Alice and Lisa alone and together, the seven kinds of 68EC020 programs, any register at any clock), 5.4 billion values compared
+(the bus, what the CPU read and waited, registers, collisions, every pixel, sound, RAM), no difference; and 8,500 of the other machines, 5.2 billion values, no difference. In 94 of them the CPU never got the bus, on both sides. Under the compiler's address and undefined behaviour checks, 108 of them, no report.
+One correction of the reference for that comparison: at 60 Hz, « like vAmiga », the Rust version of the Amiga 1200's branch let the Copper lose its odd clocks at the end of a long line, which the Amiga 500's versions do not.
+
+- Those that differ are of the kinds where registers are written at any moment. Longer runs of the Rust version, 2,400 scenes each: 3 for Alice, 17 for Lisa; about 2,000 programs for the machine, one kind among them with differences. The first differences were not worked out one by one.
 - **Games** (the player's own installs, nothing of them is here), converted by Retro-Recomp 1.15.6 on 25 December 2026, before the chips were moved here: The Chaos Engine, Slam Tilt, Super Stardust, Zool 2, Alien Breed 3D: picture, RAM and registers equal to the reference after every frame, 82,567 frames with the
   interpreted CPU (three random scripts) and 50,000 with the translated game. Banshee, Pinball Illusions and Roadkill need the player's Kickstart 3.1: up to 18,000 frames a game, the first two equal; Roadkill's picture differs in one frame a script, its RAM in 0 to 187 frames of 8,000, by a byte in the one looked at: a sprite
   collision that vAmiga misses, most likely from a line whose video mode changes halfway. Not proven.
-- **In this repository**, 26 December 2026, 2,400 frames a game with the translated game: Super Stardust, The Chaos Engine, Zool 2 and Banshee (the last with the Kickstart): picture, RAM and registers equal to today's Retro-Recomp after every frame. Interpreted: one instruction a script in Banshee, none in the others.
-  The other four games were not run again after the move.
-- Their Windows executables gave the same picture, sound, RAM and registers as the Linux ones under Wine (500 to 1,200 frames each).
+- **In this repository, the Rust version**, 26 December 2026, 2,400 frames a game with the translated game: Super Stardust, The Chaos Engine, Zool 2 and Banshee (the last with the Kickstart): picture, RAM and registers equal to today's Retro-Recomp after every frame. Interpreted: one instruction a script in Banshee, none in the others.
+- **In this repository, this C++ version**, 26 December 2026, the same eight games converted by Retro-Recomp, 2,400 frames a game with the translated game (`convert --system a1200 --a1200-core chips`): Super Stardust, The Chaos Engine, Zool 2, Slam Tilt, Banshee and Pinball Illusions: picture, RAM and registers equal to the reference after every frame. Roadkill: RAM and registers equal, one frame a script with another picture. Interpreted: one instruction a script in the three games with a Kickstart, none in the others.
+  Alien Breed 3D: RAM and registers equal; its picture differs in 1,432 frames of 2,400, and in the last frame of each script only in the last 18 columns of the full picture (686 to 703, a sprite in the right border, outside the window a player sees). In these two games the Rust version gives the same picture, sound, RAM and registers as this one after every frame.
+- This version's Windows executables of the eight games gave the same picture, sound, RAM and registers as the Linux ones under Wine (900 to 1,500 frames each, one random run). Not played by a person yet.
+- The Rust version's Windows executables gave the same picture, sound, RAM and registers as the Linux ones under Wine (500 to 1,200 frames each).
 - Lorenzo played Super Stardust, The Chaos Engine and Banshee on Windows. What he found, now corrected: the first two points below, and a picture that shrank for a moment when a game opened a larger window.
 
 What the player gets and vAmiga's machine does not do, all switched off in the « like vAmiga » comparisons:
@@ -185,7 +214,22 @@ CIAs and keyboard:
 - No Kickstart has run on the Amiga 500's machine. Not there either: multiplayer, CD32 pads, a faster CPU.
 - The two filters follow the circuit's component values and are tested against its formula, within 3 %. They were not compared with vAmiga's or with a real Amiga. The change of rate is
   an average of the clocks of each sample.
-- Speed was measured for the Blitter alone: about the same as vAmiga's (9 to 13 ns a slot, both).
+
+## Speed
+
+Milliseconds per frame, 26 December 2026, one Linux cloud machine, clang; a PAL frame lasts 20 ms.
+
+| What | vAmiga | These chips, Rust | These chips, C++ |
+|---|---|---|---|
+| The authored install, whole player without a window, median of 5 runs, in turn | 2.18 | 8.29 | 3.90 |
+| The six games, whole player without a window, random play, median of 3 runs each | 1.58 to 1.67 | | 3.07 to 4.05 |
+| The same authored install on the Amiga 1200, measured the same way | 2.78 | 10.16 | 4.67 |
+| The chips alone on a busy random screen, Amiga 500 | | 5.0 | 2.0 |
+| The same with the ECS Denise | | 5.7 | 3.1 |
+| The same on the Amiga 1200, five screens | | 4.3 to 6.8 | 1.7 to 2.8 |
+
+Where it came from: Denise, and Lisa the same way, draws the clocks of a line together when nothing was written to her, and a register write still counts at its own clock; the other chips pass quickly over the clocks in which nothing is due.
+The Blitter alone is slower than vAmiga's: 14 to 17 ns a slot against 9 to 11.
 
 ## Origin
 

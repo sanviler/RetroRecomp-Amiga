@@ -87,12 +87,12 @@ PLAYSTATION = (Core('beetle', 'Beetle PSX (libretro)', origin='libretro', upstre
                     available='retrorecomp.psxr_engine:offered', upstreams=('psxrecomp',), origin='RetroPortingToolKit, mstan',
                     converter='retrorecomp.psxr_conversion:convert', imported=False))
 # The Amiga 500 (25 December 2026, proposed by Lorenzo Castelletta): vAmiga stays the primary core and the only one offered. RR-Chips is a
-# machine of our own in Rust (native/amiga_chips), in development, developer only (amiga_chips.offered), and publishes no game yet. Its
+# machine of our own (native/amiga_chips), in development, developer only (amiga_chips.offered), and publishes no game yet. Its
 # converter starts from today's conversion, which is why the vAmiga of that conversion's reference runs is its upstream too.
 AMIGA = (Core('vamiga', 'vAmiga (Dirk W. Hoffmann)', origin='Dirk W. Hoffmann'),
          Core('chips', 'RR-Chips', status='experimental', developer_only=True, available='retrorecomp.amiga_chips:offered',
               converter='retrorecomp.amiga_chips:convert', imported=False))
-# The Amiga 1200 has the same two (26 December 2026): one machine in Rust, with Alice, Lisa and a 68EC020 in the place of the first chips.
+# The Amiga 1200 has the same two (26 December 2026): one machine of ours, with Alice, Lisa and a 68EC020 in the place of the first chips.
 AMIGA_1200 = (AMIGA[0], replace(AMIGA[1], converter='retrorecomp.amiga_chips:convert_1200'))
 CORES: dict[str, tuple[Core, ...]] = {'sms': SEGA8, 'gg': SEGA8, 'psx': PLAYSTATION, 'amiga': AMIGA, 'a1200': AMIGA_1200}
 

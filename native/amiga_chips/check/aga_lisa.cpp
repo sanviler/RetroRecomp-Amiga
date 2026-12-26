@@ -1,4 +1,4 @@
-// The Rust Alice and Lisa against vAmiga's, pixel by pixel, on random screens (MIT). vAmiga is only driven and observed.
+// Our Alice and Lisa against vAmiga's, pixel by pixel, on random screens (MIT). vAmiga is only driven and observed.
 #include "aga_colours.h"
 #include "aga_oracle.h"
 #include "rr_amiga_chipset.h"
@@ -206,7 +206,7 @@ int main(int argc, char **argv) {
     const int kind = argc > 1 ? atoi(argv[1]) : 0;
     const uint64_t count = argc > 2 ? strtoull(argv[2], 0, 10) : 50, first = argc > 3 ? strtoull(argv[3], 0, 10) : 0;
     clx = argc > 4 && !strcmp(argv[4], "collisions");
-    fault = argc > 4 && !strcmp(argv[4], "fault"); // the Rust side gets a wrong scroll, to see that the check notices
+    fault = argc > 4 && !strcmp(argv[4], "fault"); // our side gets a wrong scroll, to see that the check notices
     o.start();
     o.restart();
     agnus = (RrAgnus *)calloc(1, rr_agnus_size());

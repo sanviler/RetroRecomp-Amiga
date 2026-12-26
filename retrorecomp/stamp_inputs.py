@@ -477,7 +477,7 @@ HOST_PREFIXES = ('licenses/', 'assets/Retro-Recomp-icon-', 'assets/Retro-Recomp.
 # (CRLF becomes LF), so a Windows working tree, `git archive` and Linux agree;
 # `.gitattributes` also pins LF for these types. Binary files are hashed as is.
 # A listed file whose type is in neither set is an error: classify it here.
-TEXT_SUFFIXES = frozenset(('.c', '.cmake', '.cpp', '.def', '.h', '.hpp', '.inc', '.json', '.lock', '.md', '.py', '.rc', '.rs', '.toml', '.txt'))
+TEXT_SUFFIXES = frozenset(('.c', '.cmake', '.cpp', '.def', '.h', '.hpp', '.inc', '.json', '.md', '.py', '.rc', '.toml', '.txt'))
 BINARY_SUFFIXES = frozenset(('.gz', '.ico', '.otf', '.png', '.profdata', '.xz'))
 # Text files whose exact bytes are pinned by a checksum (-text in .gitattributes).
 RAW_FILES = frozenset(('native/saturn_machine/patches/01-word-lanes.patch', 'native/saturn_machine/patches/02-sh2-dma.patch', 'native/saturn_machine/patches/03-machine-state.patch', 'native/saturn_machine/patches/04-converter.patch', 'native/saturn_machine/patches/05-sh2-core-word-lanes.patch', 'native/saturn_machine/patches/06-boot-video-state.patch', 'native/saturn_machine/patches/07-vdp1-list.patch', 'native/saturn_machine/patches/08-scu-bus-wait.patch', 'native/saturn_machine/patches/09-vdp1-late-change.patch', 'native/saturn_machine/patches/10-vdp1-time-and-manual-dma.patch', 'native/saturn_machine/patches/11-learn-programs.patch', 'native/saturn_machine/patches/12-picture-bands.patch', 'native/saturn_machine/patches/13-longer-evidence.patch', 'native/saturn_machine/patches/14-cheaper-episodes.patch', 'native/saturn_machine/patches/17-slice-at-event.patch', 'native/saturn_machine/patches/18-colour-coefficients.patch', 'native/saturn_machine/patches/19-native-check.patch', 'native/saturn_machine/patches/20-copies-in-a-row.patch', 'native/saturn_machine/patches/22-linux-fibers.patch', 'native/saturn_machine/patches/23-disc-start.patch', 'native/saturn_machine/patches/24-firmware-boot.patch', 'native/saturn_machine/patches/25-scsp-timers.patch', 'native/saturn_machine/patches/26-console-area.patch', 'native/saturn_machine/patches/27-dmac-device-refusal.patch', 'native/saturn_machine/patches/28-high-resolution.patch', 'native/saturn_machine/patches/29-scsp-zero-source.patch',
@@ -1084,8 +1084,7 @@ SHARED_INPUTS = {
     # RR-Chips, the second core of the Amiga 500 and the Amiga 1200 (machine_cores.py): its stamps only, never the primary core's.
     ('amiga/chips', 'a1200/chips'): (
         'retrorecomp.amiga_chips',
-        'native/amiga_chips/Cargo.lock',
-        'native/amiga_chips/Cargo.toml',
+        'native/amiga_chips/CMakeLists.txt',
         'native/amiga_chips/check/cpu68000/SubComponent.h',
         'native/amiga_chips/check/cpu68000/utl/hints.h',
         'native/amiga_chips/check/cpu68000/utl/support/Bits.h',
@@ -1096,18 +1095,30 @@ SHARED_INPUTS = {
         'native/amiga_chips/session/game_cpu.cpp',
         'native/amiga_chips/session/game_cpu.h',
         'native/amiga_chips/session/session.cpp',
-        'native/amiga_chips/src/agnus.rs',
-        'native/amiga_chips/src/capi.rs',
-        'native/amiga_chips/src/cia.rs',
-        'native/amiga_chips/src/copper.rs',
-        'native/amiga_chips/src/denise.rs',
-        'native/amiga_chips/src/keyboard.rs',
-        'native/amiga_chips/src/lib.rs',
-        'native/amiga_chips/src/lisa.rs',
-        'native/amiga_chips/src/machine.rs',
-        'native/amiga_chips/src/paula.rs',
-        'native/amiga_chips/src/ports.rs',
-        'native/amiga_chips/src/sound.rs',
+        'native/amiga_chips/src/agnus.cpp',
+        'native/amiga_chips/src/agnus.h',
+        'native/amiga_chips/src/amiga.cpp',
+        'native/amiga_chips/src/amiga.h',
+        'native/amiga_chips/src/blitter.cpp',
+        'native/amiga_chips/src/blitter.h',
+        'native/amiga_chips/src/bus.h',
+        'native/amiga_chips/src/capi.cpp',
+        'native/amiga_chips/src/chip_ram.h',
+        'native/amiga_chips/src/cia.cpp',
+        'native/amiga_chips/src/cia.h',
+        'native/amiga_chips/src/copper.cpp',
+        'native/amiga_chips/src/copper.h',
+        'native/amiga_chips/src/denise.cpp',
+        'native/amiga_chips/src/denise.h',
+        'native/amiga_chips/src/keyboard.cpp',
+        'native/amiga_chips/src/keyboard.h',
+        'native/amiga_chips/src/lisa.cpp',
+        'native/amiga_chips/src/lisa.h',
+        'native/amiga_chips/src/paula.cpp',
+        'native/amiga_chips/src/paula.h',
+        'native/amiga_chips/src/ports.h',
+        'native/amiga_chips/src/sound.cpp',
+        'native/amiga_chips/src/sound.h',
     ),
     ('amiga', 'a1200', 'cd32', 'cdtv'): (
         'native/amiga_machine/amiga_session.h',

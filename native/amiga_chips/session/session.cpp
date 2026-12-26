@@ -43,7 +43,7 @@ static constexpr uint32_t ECS = 1, NTSC = 2, CHIP_REV_ECS = 3;
 #define RR_AMIGA_ECS 0
 #endif
 static constexpr size_t FIELD = (size_t)RR_AMIGA_PICTURE_WIDTH * RR_AMIGA_PICTURE_LINES_PAL;
-static constexpr char STATE_MAGIC[16] = "RRCHIPS-STATE-6";
+static constexpr char STATE_MAGIC[16] = "RRCHIPS-STATE-7";
 
 // The last two fields of an interlaced screen: which frames they were, and which of the two fields (1: the long one; -1: none held).
 struct RrFields { uint64_t held_frame = 0, prior_frame = 0; int32_t held = -1, prior = -1; };
@@ -587,8 +587,12 @@ extern "C" int rr_amiga_frame(RrAmigaSession *s) {
     for (int y = 0; y < s->lines; y++) {
         const size_t row = start + (size_t)(first + y) * s->line;
         uint32_t *out = (lace ? s->field : s->picture).data() + (size_t)y * RR_AMIGA_PICTURE_WIDTH;
-        if (s->a1200) for (int x = 0; x < RR_AMIGA_PICTURE_WIDTH; x++) out[x] = 0xFF000000u | s->wide[row + 2 * x];
-        else for (int x = 0; x < RR_AMIGA_PICTURE_WIDTH; x++) out[x] = mean_pixel(argb(s->raster[row + each * x]), argb(s->raster[row + each * x + other]));
+        if (s->a1200)
+            for (int x = 0; x < RR_AMIGA_PICTURE_WIDTH; x++) out[x] = 0xFF000000u | s->wide[row + 2 * x];
+        else if (each == 1)
+            for (int x = 0; x < RR_AMIGA_PICTURE_WIDTH; x++) out[x] = argb(s->raster[row + x]);
+        else
+            for (int x = 0; x < RR_AMIGA_PICTURE_WIDTH; x++) out[x] = mean_pixel(argb(s->raster[row + 2 * x]), argb(s->raster[row + 2 * x + other]));
     }
     s->rows = s->lines << lace;
     if (lace) weave(s, flags >> 3 & 1);
