@@ -9,6 +9,7 @@ const LEVEL_DELAY: u32 = 3;
 
 /// INTENA's master switch.
 const INTEN: u16 = 0x4000;
+const TBE: u16 = 0x0001;
 /// First of the four sound interrupts.
 const AUD0: u16 = 0x0080;
 /// The CIAs' interrupts, PORTS and EXTER.
@@ -76,8 +77,15 @@ pub struct Paula {
     pending: [(u64, u16, u16); 8],
     waiting: usize,
     potgo: u16,
+    /// The serial port's rate, the word that waits (bit 15: there is one) and when the one on its way is over (0: none is). Nothing is
+    /// connected, so nothing ever comes.
+    serial_period: u16,
+    serial_next: u16,
+    serial_over: u64,
     /// Buttons held, as POTGOR's data bits (8, 10, 12, 14).
     pub buttons: u16,
+    /// An Amiga 1200's, whose CPU acts on `level`: there its own write to INTENA counts from the next clock, as observed on vAmiga.
+    pub prompt: bool,
     /// The buttons' lines cannot be driven low, as vAmiga has it with a mouse or a stick there: for comparisons with it only.
     pub like_vamiga: bool,
 }
@@ -122,6 +130,10 @@ impl Paula {
         // The diagram looks at INTREQ as it was: a sound interrupt of the clock before is not there yet.
         let coming = std::mem::take(&mut self.coming);
         self.write_as(register, value, true, &mut out);
+        if self.serial_over != 0 && self.now >= self.serial_over {
+            self.serial_over = 0;
+            self.send();
+        }
         for n in 0..4 {
             if self.channel[n].ends == self.now {
                 self.byte_over(n);
@@ -141,9 +153,15 @@ impl Paula {
 
     fn write_as(&mut self, register: u16, value: u16, by_bus: bool, out: &mut Requests) {
         match register {
+            0x030 => {
+                self.serial_next = value | 0x8000;
+                self.send();
+            }
+            0x032 => self.serial_period = value & 0x7fff,
             0x034 => self.potgo = value,
             0x096 => self.later(2, register, value),
-            0x09a | 0x09c if by_bus => self.later(1, register, value),
+            0x09a | 0x09c if by_bus && !self.prompt => self.later(1, register, value),
+            0x09a if self.prompt => self.later(1, register, value),
             0x09a..=0x09e => self.apply(register, value),
             0x0a0..=0x0df => {
                 let n = (register as usize - 0x0a0) >> 4;
@@ -157,6 +175,22 @@ impl Paula {
             }
             _ => {}
         }
+    }
+
+    /// The word that waits goes on its way if none is: a start bit, then its bits up to the last 1. There is room for another at once.
+    fn send(&mut self) {
+        if self.serial_over != 0 || self.serial_next & 0x8000 == 0 {
+            return;
+        }
+        let bits = 17 - (self.serial_next & 0x7fff).leading_zeros() as u64;
+        self.serial_over = self.now + bits * (self.serial_period as u64 + 1);
+        self.serial_next = 0;
+        self.intreq |= TBE;
+    }
+
+    /// SERDATR: room for a word, and nothing on its way.
+    pub fn serial(&self) -> u16 {
+        (self.serial_next & 0x8000 == 0) as u16 * 0x2000 | (self.serial_over == 0) as u16 * 0x1000
     }
 
     fn later(&mut self, clocks: u64, register: u16, value: u16) {
@@ -217,8 +251,11 @@ impl Paula {
         }
     }
 
-    /// The interrupt level on the 68000's pins, 0 to 6.
+    /// The interrupt level on the CPU's pins, 0 to 6. A 68EC020 at 14 MHz acts on it without the 68000's delay, as observed on vAmiga.
     pub fn interrupt_level(&self) -> u8 {
+        if self.prompt {
+            return self.level();
+        }
         (self.levels >> (4 * LEVEL_DELAY) & 7) as u8
     }
 

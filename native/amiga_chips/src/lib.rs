@@ -12,6 +12,7 @@ pub mod cia;
 mod copper;
 pub mod denise;
 pub mod keyboard;
+pub mod lisa;
 pub mod machine;
 pub mod paula;
 pub mod ports;
@@ -172,6 +173,10 @@ pub struct Blitter {
     running: bool,
     busy: bool,
     zero: bool,
+    /// Alice's: busy until the last word is written.
+    pub(crate) alice: bool,
+    /// Alice's: the clock after the last word is still busy.
+    after: bool,
     /// The zero flag as DMACONR shows it, a clock later.
     zero_shown: bool,
     step: u8,
@@ -286,14 +291,28 @@ impl Blitter {
         self.running
     }
 
-    /// The busy flag of DMACONR, which falls before the last word is written.
+    /// The busy flag of DMACONR, which falls before the last word is written; Alice's falls after it.
     pub fn busy(&self) -> bool {
-        self.busy
+        self.busy || self.alices_end()
+    }
+
+    fn alices_end(&self) -> bool {
+        self.after || self.alice && self.running && self.last_write()
     }
 
     /// What a WAIT of the Copper sees: the busy flag, a slot later.
     pub fn busy_for_copper(&self) -> bool {
+        self.busy() || self.tail == 2
+    }
+
+    /// The interrupt comes two clocks after this falls. Alice's too, though she stays busy longer.
+    pub(crate) fn before_last_write(&self) -> bool {
         self.busy || self.tail == 2
+    }
+
+    /// A clock without a blit.
+    pub(crate) fn rest(&mut self) {
+        self.after = false;
     }
 
     /// The zero flag of DMACONR: no word written so far had a bit set.
@@ -307,11 +326,11 @@ impl Blitter {
         if !self.running {
             return Slot::Idle;
         }
-        self.zero_shown = self.zero;
         // Once the last word is through, only its write needs the bus.
         if !granted && !self.passes_without_bus() {
             return Slot::Waiting;
         }
+        self.zero_shown = self.zero;
         if self.lead > 0 {
             self.lead -= 1;
             return Slot::Idle;
@@ -325,7 +344,8 @@ impl Blitter {
 
     fn passes_without_bus(&self) -> bool {
         match self.tail {
-            2 => true,
+            // Alice's waits for the bus before a last write.
+            2 => !(self.alice && self.last_write()),
             // Without a write, only a line with B on still waits.
             1 => !self.last_write() && !(self.registers.con1 & LINE != 0 && self.uses(USE_B)),
             _ => false,
@@ -466,6 +486,7 @@ impl Blitter {
         }
         self.running = false;
         if self.last_write() {
+            self.after = self.alice;
             self.store(ram)
         } else {
             Slot::Idle

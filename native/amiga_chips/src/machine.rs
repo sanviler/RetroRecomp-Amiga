@@ -7,6 +7,7 @@ use crate::agnus::{Agnus, Bus, CLOCKS, MOST_CLOCKS, NO_REGISTER};
 use crate::cia::Cia;
 use crate::denise::{Denise, FINE_PIXELS, PIXELS};
 use crate::keyboard::Keyboard;
+use crate::lisa::{self, Lisa};
 use crate::paula::{Paula, Requests};
 use crate::ports::Port;
 use crate::sound::{Sound, CLOCK_RATE_NTSC};
@@ -18,16 +19,20 @@ pub const PICTURE_LINES: usize = 313;
 const ROW_START: usize = 0x12;
 /// Colour clocks of the longest line of an NTSC picture.
 const NTSC_CLOCKS: usize = CLOCKS as usize + 1;
+/// Super-hires pixels of a line of the Amiga 1200's picture.
+pub const WIDE_WIDTH: usize = CLOCKS as usize * lisa::PIXELS;
 
 const FAST_BASE: u32 = 0x20_0000;
 const SLOW_BASE: u32 = 0xc0_0000;
 /// The event counters' pulses: CIA A's once a frame, CIA B's once a line.
 const FRAME_PULSE: (u16, u16) = (5, 0x54);
 const LINE_PULSE: u16 = 0x66;
-/// Where a caller's frame ends: the last line's borders are drawn by then. It is where vAmiga ends one, so that frames compare.
-const FRAME_END: (u16, u16) = (0, 0x12);
 /// Where a line's display window is noted: in the middle of its picture, away from the changes a Copper makes between two lines.
 const WINDOW_NOTED: u16 = 0x74;
+/// The horizontal counter starts a line at 2, in super high resolution pixels: a window with a start before that never opens.
+const FIRST_START: u16 = 8;
+/// Where a caller's frame ends: the last line's borders are drawn by then. It is where vAmiga ends one, so that frames compare.
+const FRAME_END: (u16, u16) = (0, 0x12);
 /// The CPU as an owner of the bus.
 const CPU: u8 = 1;
 /// Colour clocks of an E clock.
@@ -42,6 +47,8 @@ pub struct Memory<'a> {
     /// `Machine::picture_width` times PICTURE_LINES pixels, or empty: no picture is kept. Twice that takes the frames in turn, so that the last one
     /// stays whole while a CPU that got no slot of the bus is still waiting in the next (`Machine::whole_picture`).
     pub picture: &'a mut [u16],
+    /// The Amiga 1200's picture, in the same way: WIDE_WIDTH times PICTURE_LINES pixels, $00RRGGBB.
+    pub wide: &'a mut [u32],
     /// Stereo samples, and how many `Machine::samples` has filled; a full buffer takes no more.
     pub samples: &'a mut [[i16; 2]],
 }
@@ -57,10 +64,26 @@ enum Place {
     Nowhere,
 }
 
+/// The chip that draws: Denise, or Lisa in the Amiga 1200.
+#[derive(Clone)]
+pub enum Video {
+    Denise(Denise),
+    Lisa(Lisa),
+}
+
+impl Video {
+    pub(crate) fn write(&mut self, register: u16, value: u16) {
+        match self {
+            Video::Denise(denise) => denise.write(register, value),
+            Video::Lisa(lisa) => lisa.write(register, value),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Machine {
     pub agnus: Agnus,
-    pub denise: Denise,
+    pub video: Video,
     pub paula: Paula,
     pub cia: [Cia; 2],
     pub keyboard: Keyboard,
@@ -86,9 +109,11 @@ pub struct Machine {
     frames: u32,
     /// A frame has ended since the caller last set it to false.
     pub frame_over: bool,
-    /// The display windows of the lines since the caller last cleared this, in one box: left, top, right, bottom, in low resolution
-    /// pixels as DIWSTRT counts them and in lines; right and bottom are the first ones outside. All 0: none was open.
+    /// The display windows of the lines since the caller last cleared this, in one box: left, top, right, bottom, in super high
+    /// resolution pixels (four to one that DIWSTRT counts) and in lines; right and bottom are the first ones outside. All 0: none was open.
     pub window: [u16; 4],
+    /// The lines of the frame before.
+    lines: u16,
     /// The ROM never answers at 0 again, whatever CIA A's port says (as Gayle does it on the A600 and the A1200): for a caller whose ROM
     /// holds nothing a program could want there.
     pub overlay_over: bool,
@@ -96,14 +121,47 @@ pub struct Machine {
     data: u16,
 }
 
+/// The pixels of one colour clock into a picture `width` wide, or into one of two in turn, at each row, column and frame of `places`. A programmed
+/// beam may leave the picture.
+fn keep<T: Copy>(
+    picture: &mut [T],
+    pixels: &[T],
+    width: usize,
+    places: [(usize, usize, usize); 2],
+) {
+    let one = width * PICTURE_LINES;
+    for (row, column, frame) in places {
+        if row >= PICTURE_LINES || column >= width / pixels.len() {
+            continue;
+        }
+        let mut at = row * width + column * pixels.len();
+        if picture.len() >= 2 * one {
+            at += (frame & 1) * one;
+        }
+        if let Some(place) = picture.get_mut(at..at + pixels.len()) {
+            place.copy_from_slice(pixels);
+        }
+    }
+}
+
 impl Machine {
     /// A machine just switched on, its beam at line `v`, clock `h`, and `tick` colour clocks before the CIAs' first tick.
     pub fn new(v: u16, h: u16, tick: u8) -> Self {
-        let mut agnus = Agnus::new();
+        Self::with(Agnus::new(), Video::Denise(Denise::new()), v, h, tick)
+    }
+
+    /// The same for an Amiga 1200: Alice and Lisa. Its CPU has a bus of 32 bits, `read_long` and `write_long`.
+    pub fn amiga_1200(v: u16, h: u16, tick: u8) -> Self {
+        let mut machine = Self::with(Agnus::alice(), Video::Lisa(Lisa::new()), v, h, tick);
+        machine.paula.prompt = true;
+        machine
+    }
+
+    fn with(mut agnus: Agnus, video: Video, v: u16, h: u16, tick: u8) -> Self {
         (agnus.v, agnus.h) = (v, h);
         Machine {
             agnus,
-            denise: Denise::new(),
+            video,
             paula: Paula::new(),
             cia: [Cia::new(false), Cia::new(true)],
             keyboard: Keyboard::new(false),
@@ -120,19 +178,27 @@ impl Machine {
             drawn: true,
             owners: [0; MOST_CLOCKS],
             tick,
+            window: [0; 4],
             missed: 0,
             frames: 0,
             frame_over: false,
-            window: [0; 4],
             overlay_over: false,
+            lines: 313,
             data: 0,
         }
     }
 
+    fn is_1200(&self) -> bool {
+        matches!(self.video, Video::Lisa(_))
+    }
+
     /// Which Amiga this is, to be said before its first clock: the ECS Denise in place of the first one; 60 Hz in place of 50. Agnus is
-    /// always the ECS one, as in the later Amiga 500.
+    /// always the ECS one, as in the later Amiga 500. An Amiga 1200 is PAL and takes no other model.
     pub fn model(&mut self, ecs: bool, ntsc: bool) {
-        self.denise.ecs = ecs;
+        let Video::Denise(denise) = &mut self.video else {
+            return;
+        };
+        denise.ecs = ecs;
         if ntsc {
             self.agnus.beamcon0 = 0;
             if let Some(sound) = &mut self.sound {
@@ -146,12 +212,12 @@ impl Machine {
         };
     }
 
-    /// Pixels a colour clock has in the picture: high resolution, or super high with the ECS Denise.
+    /// Pixels a colour clock has in the picture: high resolution, or super high with the ECS Denise or Lisa.
     fn pixels(&self) -> usize {
-        if self.denise.ecs {
-            FINE_PIXELS
-        } else {
-            PIXELS
+        match &self.video {
+            Video::Denise(denise) if denise.ecs => FINE_PIXELS,
+            Video::Denise(_) => PIXELS,
+            Video::Lisa(_) => lisa::PIXELS,
         }
     }
 
@@ -159,7 +225,7 @@ impl Machine {
         self.clocks_drawn * self.pixels()
     }
 
-    /// The interrupt level the 68000 sees now.
+    /// The interrupt level the CPU sees now.
     pub fn interrupt_level(&self) -> u8 {
         self.paula.interrupt_level()
     }
@@ -181,43 +247,42 @@ impl Machine {
         }
         self.drawn = true;
         let (v, h) = (self.agnus.v as usize, self.agnus.h as usize);
-        let (width, each) = (self.picture_width(), self.pixels());
-        // With lines of more than one length each starts its own row, where the screen's blanking ends: what comes before is still on the
-        // row above, whose last clock is `row_end`.
-        let (mut row, mut column, mut frame) = (v, h, self.frames as usize);
+        let width = self.picture_width();
+        let mut at = [(v, h, self.frames as usize); 2];
         if self.clocks_drawn != CLOCKS as usize {
+            // With lines of more than one length each starts its own row, where the screen's blanking ends: what comes before is still on the
+            // row above, whose last clock is `row_end`.
+            let (row, column, frame) = &mut at[0];
             if h < ROW_START {
-                (row, frame) = if v > 0 {
-                    (v - 1, frame)
+                (*row, *frame) = if v > 0 {
+                    (v - 1, *frame)
                 } else {
                     (self.last_line, frame.wrapping_sub(1))
                 };
-                column = (self.row_end + h).wrapping_sub(ROW_START);
+                *column = (self.row_end + h).wrapping_sub(ROW_START);
             } else {
-                column = h - ROW_START;
+                *column = h - ROW_START;
                 (self.row_end, self.last_line) = (h + 1, v);
             }
+            at[1] = at[0];
+        } else if v == 0 && h < 16 {
+            // The first pixels of a frame are the end of the last line of the one before.
+            at[1] = (self.lines as usize, h, at[0].2 ^ 1);
         }
-        let mut at = row * width + column.min(width) * each;
-        if memory.picture.len() >= 2 * width * PICTURE_LINES {
-            at += (frame & 1) * width * PICTURE_LINES;
-        }
-        // A programmed beam may leave the picture.
-        let place = if column < self.clocks_drawn && row < PICTURE_LINES {
-            memory.picture.get_mut(at..at + each)
-        } else {
-            None
-        };
         let bus = self.bus;
-        if self.denise.ecs {
-            let pixels = self.denise.clock_fine(h as u16, bus.register, bus.data);
-            if let Some(place) = place {
-                place.copy_from_slice(&pixels);
+        match &mut self.video {
+            Video::Denise(denise) if denise.ecs => {
+                let pixels = denise.clock_fine(h as u16, bus.register, bus.data);
+                keep(memory.picture, &pixels, width, at);
             }
-        } else {
-            let pixels = self.denise.clock(h as u16, bus.register, bus.data);
-            if let Some(place) = place {
-                place.copy_from_slice(&pixels);
+            Video::Denise(denise) => {
+                let pixels = denise.clock(h as u16, bus.register, bus.data);
+                keep(memory.picture, &pixels, width, at);
+            }
+            Video::Lisa(lisa) => {
+                let words = lisa.words(&bus);
+                let pixels = lisa.clock(h as u16, bus.register, words);
+                keep(memory.wide, &pixels, width, at);
             }
         }
     }
@@ -225,6 +290,7 @@ impl Machine {
     /// One colour clock of all the chips.
     pub fn clock(&mut self, memory: &mut Memory) {
         self.draw(memory);
+        let line = self.agnus.v;
         self.bus = self.agnus.clock(memory.chip);
         self.drawn = false;
         if self.bus.owner != 0 {
@@ -234,6 +300,7 @@ impl Machine {
         self.owners[h as usize] = self.bus.owner;
         if v == 0 && h == 0 {
             self.frames += 1;
+            self.lines = line + 1;
         }
         if (v, h) == FRAME_END {
             self.frame_over = true;
@@ -278,11 +345,15 @@ impl Machine {
     }
 
     fn note_window(&mut self, v: u16) {
-        let [start, stop] = self.denise.window();
-        // The beam's columns begin at 2: a lower start, as before the first write, opens nothing.
-        if start < 2 {
+        let [start, stop] = match &self.video {
+            Video::Denise(denise) => denise.window().map(|x| 4 * x),
+            Video::Lisa(lisa) => lisa.window(),
+        };
+        if start < FIRST_START {
             return;
         }
+        // One that stops before it starts is open to the end of the line. DIWHIGH can name one, and does by accident when only DIWSTRT follows it.
+        let stop = if stop > start { stop } else { u16::MAX };
         let [left, top, right, bottom] = self.window;
         self.window = if bottom == 0 {
             [start, v, stop, v + 1]
@@ -318,12 +389,14 @@ impl Machine {
             0xf8_0000.. => Place::Rom,
             _ if within(FAST_BASE, memory.fast.len()) => Place::Fast,
             _ if within(SLOW_BASE, memory.slow.len()) => Place::Slow,
-            0xc0_0000..=0xd7_ffff | 0xdf_0000..=0xdf_ffff => Place::Custom,
+            0xdf_0000..=0xdf_ffff => Place::Custom,
+            0xc0_0000..=0xd7_ffff if !self.is_1200() => Place::Custom,
             _ => Place::Nowhere,
         }
     }
 
-    /// Waits for a slot of the chips' bus. Returns the colour clocks that took.
+    /// Waits for a slot of the chips' bus. Returns the colour clocks that took. The slot is an Amiga 1200's CPU's own once: its next access
+    /// waits for another, and that counts as a miss.
     fn wait_for_bus(&mut self, memory: &mut Memory) -> u32 {
         let mut waited = 0;
         while self.bus.owner != 0 {
@@ -333,15 +406,19 @@ impl Machine {
             waited += 1;
         }
         self.owners[self.agnus.h as usize] = CPU;
+        if self.is_1200() {
+            self.bus.owner = CPU;
+        }
         self.missed = 0;
         self.agnus.hold_blitter = false;
         waited
     }
 
-    /// Waits for the part of the E clock in which a CIA answers: the clock after a tick, and three clocks at least.
-    fn wait_for_cia(&mut self, memory: &mut Memory) -> u32 {
+    /// Waits for the part of the E clock in which a CIA answers: the clock after a tick, the second in an Amiga 1200, and three clocks at least.
+    pub fn wait_for_cia(&mut self, memory: &mut Memory) -> u32 {
         let mut waited = 0;
-        while waited < 3 || self.tick != E_CLOCK - 2 {
+        let answers = if self.is_1200() { 2 } else { 3 };
+        while waited < 3 || self.tick != answers {
             self.clock(memory);
             waited += 1;
         }
@@ -358,9 +435,10 @@ impl Machine {
             _ => 0,
         };
         // Chip RAM and the ROM repeat over their window; the others end where they end.
+        // Only a 68EC020 has words at odd addresses.
         let from = |ram: &[u8], at: u32| {
-            let at = at as usize % ram.len() & !1;
-            u16::from_be_bytes([ram[at], ram[at + 1]])
+            let at = (at & !(byte as u32)) as usize % ram.len();
+            u16::from_be_bytes([ram[at], ram[(at + 1) % ram.len()]])
         };
         let word = match place {
             Place::Chip => from(memory.chip, address),
@@ -402,7 +480,9 @@ impl Machine {
             if byte {
                 ram[at] = bytes[0];
             } else {
-                ram[at & !1..][..2].copy_from_slice(&bytes);
+                ram[at] = bytes[0];
+                let next = (at + 1) % ram.len();
+                ram[next] = bytes[1];
             }
         };
         match place {
@@ -417,6 +497,29 @@ impl Machine {
             self.data = value;
         }
         waited
+    }
+
+    /// A read of 32 bits in one clock of the bus, at an address divisible by four: an Amiga 1200's chip RAM, ROM and fast RAM.
+    pub fn read_long(&mut self, memory: &mut Memory, address: u32) -> (u32, u32) {
+        let (high, waited) = self.read(memory, address, false);
+        self.same_slot(memory, address);
+        let (low, _) = self.read(memory, address + 2, false);
+        ((high as u32) << 16 | low as u32, waited)
+    }
+
+    /// The same for a write.
+    pub fn write_long(&mut self, memory: &mut Memory, address: u32, value: u32) -> u32 {
+        let waited = self.write(memory, address, (value >> 16) as u16, false);
+        self.same_slot(memory, address);
+        self.write(memory, address + 2, value as u16, false);
+        waited
+    }
+
+    /// The second word of a long has the first one's slot.
+    fn same_slot(&mut self, memory: &Memory, address: u32) {
+        if self.place(memory, address & 0xff_ffff) == Place::Chip {
+            self.bus.owner = 0;
+        }
     }
 
     /// CIA A sits on the low half of the bus and answers when A12 is 0, CIA B on the high half when A13 is 0.
@@ -449,7 +552,7 @@ impl Machine {
     /// DMACONR: the channels, and the Blitter's busy and zero flags.
     pub fn dmaconr(&self) -> u16 {
         self.agnus.dmacon
-            | (self.agnus.blitter.busy() as u16) << 14
+            | (self.agnus.blitter_busy() as u16) << 14
             | (self.agnus.blitter.zero() as u16) << 13
     }
 
@@ -476,26 +579,27 @@ impl Machine {
             0x002 => self.dmaconr(),
             0x004 => {
                 (self.agnus.long as u16) << 15
-                    | 0x2000
+                    | if self.is_1200() { 0x2300 } else { 0x2000 }
                     | (self.agnus.long_line as u16) << 7
                     | v >> 8
             }
             0x006 => v << 8 | h,
             0x008 => 0,
             0x00a | 0x00c => self.ports[(register >> 1 & 1) as usize ^ 1].read(),
-            0x00e => self.denise.collisions(),
+            0x00e => match &mut self.video {
+                Video::Denise(denise) => denise.collisions(),
+                Video::Lisa(lisa) => lisa.collisions(),
+            },
             0x010 | 0x016 | 0x01c | 0x01e => self.paula.read(register),
             0x012 | 0x014 => 0,
-            0x018 => 0x3000,
+            0x018 => self.paula.serial(),
             0x01a => 0,
-            // DENISEID: the first Denise has none.
-            0x07c => {
-                if self.denise.ecs {
-                    0xfffc
-                } else {
-                    0xffff
-                }
-            }
+            // DENISEID, or LISAID: the first Denise has none.
+            0x07c => match &self.video {
+                Video::Denise(denise) if denise.ecs => 0xfffc,
+                Video::Denise(_) => 0xffff,
+                Video::Lisa(_) => 0x00f8,
+            },
             // A register that only takes writes gives what the last owner of the bus left on it, and takes that as a write: strobes
             // such as COPJMP1 are often read.
             _ => {
@@ -507,7 +611,7 @@ impl Machine {
 
     fn custom_write(&mut self, register: u16, value: u16) {
         self.agnus.write(register, value);
-        self.denise.write(register, value);
+        self.video.write(register, value);
         let requests = self.paula.write(register, value);
         self.sound_requests(requests);
         if register == 0x036 {

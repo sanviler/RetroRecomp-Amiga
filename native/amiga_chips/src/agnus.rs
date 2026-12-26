@@ -18,7 +18,7 @@ pub enum Owner {
     Disk = 3,
     /// Audio channels 0 to 3: 4 to 7.
     Audio = 4,
-    /// Bitplanes 1 to 6: 8 to 13.
+    /// Bitplanes 1 to 6: 8 to 13; Alice's 7 and 8: 14 and 15.
     Bitplane = 8,
     /// Sprites 0 to 7: 16 to 23.
     Sprite = 16,
@@ -39,6 +39,9 @@ pub struct Bus {
     pub data: u16,
     /// The custom register the word goes to (what the other chips listen to), or `NO_REGISTER`.
     pub register: u16,
+    /// Alice's wide fetches: the words after `data`, and how many the fetch gave in all (1 for everything else).
+    pub more: [u16; 3],
+    pub words: u8,
 }
 
 /// Nothing for the other chips on the register bus.
@@ -51,6 +54,8 @@ impl Default for Bus {
             address: 0,
             data: 0,
             register: NO_REGISTER,
+            more: [0; 3],
+            words: 1,
         }
     }
 }
@@ -61,6 +66,10 @@ pub(crate) const COPEN: u16 = 0x0080;
 const BLTEN: u16 = 0x0040;
 const BLTPRI: u16 = 0x0400;
 const SPREN: u16 = 0x0020;
+const DSKEN: u16 = 0x0010;
+/// FMODE: scan doubling of the bitplanes, and of the sprites whose position has bit 7.
+const BSCAN2: u16 = 0x4000;
+const SSCAN2: u16 = 0x8000;
 
 pub(crate) const POINTER_MASK: u32 = 0x1f_fffe;
 /// Colour clocks of a PAL line, lines of a long frame.
@@ -85,6 +94,8 @@ const FETCH_FIRST: u16 = 0x18;
 const FETCH_LAST: u16 = 0xd8;
 /// Not a register: DDFSTRT is being changed.
 const NO_START: u16 = 0x1092;
+/// Not a register: Alice's fetch units take up BPLCON0's resolution, two clocks after its number of planes.
+const RESOLUTION: u16 = 0x1100;
 /// Not a register: the Blitter begins.
 const START_BLIT: u16 = 0x1058;
 /// INTREQ: a new frame, a blit done.
@@ -99,6 +110,8 @@ const SPRITE_NEXT: u16 = 0xe1;
 /// The plane fetched at each clock of a fetch unit (0: none).
 const LORES: [u8; 8] = [0, 4, 6, 2, 0, 3, 5, 1];
 const HIRES: [u8; 8] = [4, 2, 3, 1, 4, 2, 3, 1];
+/// Alice's eight planes.
+const ALL: [u8; 8] = [8, 4, 6, 2, 7, 3, 5, 1];
 const SUPER_HIRES: [u8; 8] = [2, 1, 2, 1, 2, 1, 2, 1];
 
 /// A register write that takes effect some clocks later.
@@ -115,19 +128,26 @@ struct Sprite {
     start: u16,
     stop: u16,
     on: bool,
+    /// SPRxPOS's bit 7: doubled, where FMODE says so.
+    doubled: bool,
     /// When a write to SPRxCTL last took effect.
     written: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Agnus {
+    /// The Amiga 1200's Alice (8374): eight planes, fetches of two or four words (FMODE), scan doubling, DIWHIGH.
+    pub aga: bool,
+    fmode: u16,
+    /// BPLCON0's resolution as the fetch units have it.
+    resolution: u16,
     pub now: u64,
     pub h: u16,
     pub v: u16,
     pub dmacon: u16,
     /// What vAmiga does and the hardware does not, for comparisons with it only: a Copper whose DMA comes on in an odd clock works in odd clocks
-    /// until the end of the first line with an odd number of them,
-    /// and a change of DMACON lets sprites fetch in the rest of its line, but for the very next clock, even at the top of the frame.
+    /// until the end of the first line with an odd number of them, and a change of DMACON's master, sprite or disk bit lets sprites fetch in the
+    /// rest of its line, but for the very next clock, even at the top of the frame.
     pub like_vamiga: bool,
     dmacon_changed: u16,
     dmacon_changed_at: u64,
@@ -152,7 +172,7 @@ pub struct Agnus {
     /// LOF: this frame is a long one; and the frame before.
     pub long: bool,
     pub was_long: bool,
-    plane: [u32; 6],
+    plane: [u32; 8],
     modulo: [i16; 2],
     /// First line, and the line after the last. Never written: 0 and 0, which open nothing.
     window: [u16; 2],
@@ -196,6 +216,9 @@ pub struct Agnus {
 impl Default for Agnus {
     fn default() -> Self {
         Agnus {
+            aga: false,
+            fmode: 0,
+            resolution: 0,
             now: 0,
             h: 0,
             v: 0,
@@ -218,7 +241,7 @@ impl Default for Agnus {
             long_line: false,
             long: true,
             was_long: true,
-            plane: [0; 6],
+            plane: [0; 8],
             modulo: [0; 2],
             window: [0; 2],
             window_open: false,
@@ -257,6 +280,16 @@ pub(crate) fn word(ram: &[u8], address: u32) -> u16 {
 impl Agnus {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The Amiga 1200's.
+    pub fn alice() -> Self {
+        let mut alice = Agnus {
+            aga: true,
+            ..Default::default()
+        };
+        alice.blitter.alice = true;
+        alice
     }
 
     pub(crate) fn dma(&self, channel: u16) -> bool {
@@ -349,8 +382,14 @@ impl Agnus {
             {
                 self.begin_fetching();
             }
+            // Alice's long units end with the line (observed on vAmiga).
+            if self.fetching && self.fetch_layout().0 > 8 {
+                self.fetching = false;
+                self.last_unit = false;
+            }
             self.h = 0;
             self.next_line();
+            self.copper.line_over();
         }
         self.dmacon_before = [self.dmacon_before[1], self.dmacon];
         if self.waiting > 0 {
@@ -384,14 +423,16 @@ impl Agnus {
             copper.passed_over(self, self.h);
             self.copper = copper;
         }
-        let working = self.blitter.busy_for_copper();
+        let working = self.blitter.before_last_write();
         if self.blitter.running() {
             let blit = self.blitter_slot(ram, bus.owner == 0);
             if bus.owner == 0 {
                 bus = blit;
             }
+        } else {
+            self.blitter.rest();
         }
-        if working && !self.blitter.busy_for_copper() {
+        if working && !self.blitter.before_last_write() {
             self.raised_next[1] = BLIT_DONE;
         }
         bus
@@ -483,6 +524,9 @@ impl Agnus {
             _ => {}
         }
         self.fetch_limits(self.h);
+        if self.h == 0 {
+            self.dmacon_changed = u16::MAX;
+        }
         let first = self.h == FETCH_FIRST && !self.no_limits();
         if first {
             self.fetch_edge = self.fetch_wanted;
@@ -520,7 +564,12 @@ impl Agnus {
             began = true;
         }
         // Observed on vAmiga: a DDFSTRT before $18 gives the first line of the window one unit more, at its very beginning.
-        if self.h == 0 && !self.fetching && self.window_opened && self.fetch_start < FETCH_FIRST {
+        if self.h == 0
+            && !self.fetching
+            && self.window_opened
+            && self.fetch_start < FETCH_FIRST
+            && self.fetch_layout().0 == 8
+        {
             (
                 self.fetching,
                 self.fetch_ends,
@@ -540,25 +589,89 @@ impl Agnus {
         if clock == 0 && self.stop_asked && !began {
             self.last_unit = true;
         }
-        self.fetch_clock = (self.fetch_clock + 1) & 7;
+        let (unit, period, sequence, planes) = self.fetch_layout();
+        self.fetch_clock = (self.fetch_clock + 1) % unit;
         if self.fetch_clock == 0 && self.last_unit {
             self.fetch_ends = true;
         }
-        let planes = (self.bplcon0 >> 12 & 7) as u8;
-        let (sequence, planes) = if self.bplcon0 & 0x0040 != 0 {
-            (&SUPER_HIRES, if planes > 2 { 0 } else { planes })
-        } else if self.bplcon0 & 0x8000 != 0 {
-            (&HIRES, if planes > 4 { 0 } else { planes })
-        } else {
-            (&LORES, if planes > 6 { 4 } else { planes })
-        };
-        let plane = sequence[clock];
+        let place = clock % period as usize;
+        let plane = if place < 8 { sequence[place] } else { 0 };
         // DMA has the last word on every slot, three clocks after a change.
         let given = if self.silent { 1 } else { 8 };
         if plane <= planes && self.dma_past & self.window_past & given != 0 {
             plane
         } else {
             0
+        }
+    }
+
+    /// Colour clocks of a fetch unit, clocks between two fetches of a plane, the plane of each clock, and the planes shown.
+    fn fetch_layout(&self) -> (u8, u8, &'static [u8; 8], u8) {
+        fn clocks(con0: u16) -> u8 {
+            if con0 & 0x0040 != 0 {
+                2
+            } else if con0 & 0x8000 != 0 {
+                4
+            } else {
+                8
+            }
+        }
+        let planes = (self.bplcon0 >> 12 & 7) as u8;
+        if !self.aga {
+            return match clocks(self.bplcon0) {
+                2 => (8, 2, &SUPER_HIRES, if planes > 2 { 0 } else { planes }),
+                4 => (8, 4, &HIRES, if planes > 4 { 0 } else { planes }),
+                _ => (8, 8, &LORES, if planes > 6 { 4 } else { planes }),
+            };
+        }
+        let planes = planes | (self.bplcon0 >> 1 & 8) as u8;
+        let words = self.plane_words() as u8;
+        let period = clocks(self.resolution) * words;
+        let sequence = match period {
+            2 => &SUPER_HIRES,
+            4 => &HIRES,
+            _ => &ALL,
+        };
+        // The planes that fit are the new resolution's at once.
+        let room = (clocks(self.bplcon0) * words).min(8);
+        (
+            period.max(8),
+            period,
+            sequence,
+            if planes > room { 0 } else { planes },
+        )
+    }
+
+    /// Words of a bitplane fetch: one, two (FMODE's bit 0 or 1) or four (both).
+    fn plane_words(&self) -> u32 {
+        [1, 2, 2, 4][self.fmode as usize & 3]
+    }
+
+    fn sprite_words(&self) -> u32 {
+        [1, 2, 2, 4][self.fmode as usize >> 2 & 3]
+    }
+
+    /// The modulo of plane `n`. With FMODE's scan doubling both sets of planes take BPL1MOD on the lines that are as even as the window's first,
+    /// and BPL2MOD on the others.
+    fn plane_modulo(&self, n: usize) -> i32 {
+        let set = if self.fmode & BSCAN2 != 0 {
+            (self.v ^ self.window[0]) & 1
+        } else {
+            n as u16 & 1
+        };
+        self.modulo[set as usize] as i32
+    }
+
+    /// What one fetch brings under FMODE's two bits `mode`. The chip RAM is a 32-bit bus: a pointer in the middle of a long word gets that word twice,
+    /// page mode without the wide bus gets one word twice too, and both together the long word at the pointer and the second of the same eight bytes (seen on vAmiga and
+    /// Amiberry alike).
+    fn wide_read(ram: &[u8], address: u32, mode: u16) -> (u16, [u16; 3], u8) {
+        let at = |n: u32| word(ram, address | n);
+        match mode & 3 {
+            0 => (at(0), [0; 3], 1),
+            1 => (at(0), [at(2), 0, 0], 2),
+            2 => (at(0), [at(0), 0, 0], 2),
+            _ => (at(0), [at(2), at(4), at(6)], 4),
         }
     }
 
@@ -571,22 +684,20 @@ impl Agnus {
         }
         let address = self.plane[n];
         // `fetch_clock` is already the next one: 0 after the unit's last clock.
-        let clock = self.fetch_clock.wrapping_sub(1) & 7;
-        let per_plane = if self.bplcon0 & 0x0040 != 0 {
-            2
-        } else if self.bplcon0 & 0x8000 != 0 {
-            4
-        } else {
-            8
-        };
-        let last = self.last_unit && clock >= 8 - per_plane;
-        let step = 2 + if last { self.modulo[n & 1] as i32 } else { 0 };
+        let (unit, period, _, _) = self.fetch_layout();
+        let clock = (self.fetch_clock + unit - 1) % unit;
+        let last = self.last_unit && clock >= unit - period;
+        let words = self.plane_words();
+        let step = 2 * words as i32 + if last { self.plane_modulo(n) } else { 0 };
         self.plane[n] = address.wrapping_add_signed(step) & POINTER_MASK;
+        let (data, more, words) = Self::wide_read(ram, address, self.fmode);
         Bus {
             owner: Owner::Bitplane as u8 + n as u8,
             address,
-            data: word(ram, address),
+            data,
             register: 0x110 + 2 * n as u16,
+            more,
+            words,
         }
     }
 
@@ -620,6 +731,7 @@ impl Agnus {
             address,
             data: word(ram, address),
             register: 0x0aa + 0x10 * n as u16,
+            ..Default::default()
         }
     }
 
@@ -677,6 +789,9 @@ impl Agnus {
         if !last && !sprite.on {
             return Bus::default();
         }
+        if !last && self.fmode & SSCAN2 != 0 && sprite.doubled && (self.v ^ sprite.start) & 1 != 0 {
+            return Bus::default();
+        }
         // Observed on vAmiga: the word fetched right after a write to SPRxCTL took effect is not taken for a control word.
         let control = last && sprite.written + 1 != self.now;
         if !self.dma(SPREN) {
@@ -686,10 +801,10 @@ impl Agnus {
             };
         }
         self.lose_pending(0x120 + 4 * n as u16, true);
-        let sprite = &mut self.sprite[n];
-        let address = sprite.pointer;
-        sprite.pointer = (address + 2) & POINTER_MASK;
-        let data = word(ram, address);
+        let words = self.sprite_words();
+        let address = self.sprite[n].pointer;
+        self.sprite[n].pointer = (address + 2 * words) & POINTER_MASK;
+        let (data, more, words) = Self::wide_read(ram, address, self.fmode >> 2);
         let register = 0x140 + 8 * n as u16 + if control { 0 } else { 4 } + 2 * second as u16;
         if control {
             // As with the pointers: the word fetched wins over one written just before.
@@ -702,6 +817,8 @@ impl Agnus {
             address,
             data,
             register,
+            more,
+            words,
         }
     }
 
@@ -715,6 +832,7 @@ impl Agnus {
             sprite.stop = value >> 8 | (value & 2) << 7 | (value & 0x20) << 4;
         } else {
             sprite.start = sprite.start & 0x100 | value >> 8;
+            sprite.doubled = value & 0x80 != 0;
         }
         // Observed on vAmiga: a sprite does not begin on the very line DMA starts on.
         if v == sprite.start && v != top {
@@ -746,8 +864,13 @@ impl Agnus {
     }
 
     /// What a WAIT of the Copper sees. Observed on vAmiga: while the Blitter is held for the CPU with its last write to do, it is not done.
+    /// A blit asked for and not begun yet counts too.
     pub(crate) fn blitter_works(&self) -> bool {
-        self.blitter.busy_for_copper() || self.blitter.owes_a_word() && self.holds_blitter()
+        self.pending[..self.waiting]
+            .iter()
+            .any(|change| change.register == START_BLIT)
+            || self.blitter.busy_for_copper()
+            || self.blitter.owes_a_word() && self.holds_blitter()
     }
 
     fn blitter_slot(&mut self, ram: &mut [u8], free: bool) -> Bus {
@@ -776,6 +899,10 @@ impl Agnus {
             return;
         }
         let delay = match register {
+            0x100 if self.aga => {
+                self.later(RESOLUTION, value, 2);
+                2
+            }
             0x100 => 4,
             // Between the old value and the new one DDFSTRT's comparator sees nothing for a clock.
             0x092 => {
@@ -831,6 +958,17 @@ impl Agnus {
         self.waiting = kept;
     }
 
+    /// The busy flag as DMACONR shows it. Alice raises it with the write that starts the blit (Amiberry 8.6.0); vAmiga when the blit
+    /// starts, some clocks later: a 68EC020 running from its cache reads the flag before that and goes on (Super Stardust's texts).
+    pub fn blitter_busy(&self) -> bool {
+        self.blitter.busy()
+            || self.blitter.alice
+                && !self.like_vamiga
+                && self.pending[..self.waiting]
+                    .iter()
+                    .any(|c| matches!(c.register, START_BLIT | 0x058 | 0x05e))
+    }
+
     fn apply(&mut self, register: u16, value: u16) {
         let high = |pointer: &mut u32| {
             *pointer = (*pointer & 0xffff | (value as u32) << 16) & POINTER_MASK
@@ -841,7 +979,9 @@ impl Agnus {
             0x040..=0x074 => {
                 self.blitter.write_register(register, value);
                 if matches!(register, 0x058 | 0x05e) {
-                    self.later(START_BLIT, 0, 2);
+                    // vAmiga starts a blit one clock sooner after BLTSIZH than after BLTSIZE.
+                    let sooner = register == 0x05e && self.like_vamiga;
+                    self.later(START_BLIT, 0, 2 - sooner as u64);
                 }
             }
             START_BLIT => self.blitter.start_with_lead(),
@@ -892,7 +1032,7 @@ impl Agnus {
                 } else {
                     self.dmacon &= !(value & 0x07ff);
                 }
-                if self.dmacon != before {
+                if (self.dmacon ^ before) & (DMAEN | SPREN | DSKEN) != 0 {
                     self.dmacon_changed = self.v;
                     self.dmacon_changed_at = self.now;
                 }
@@ -905,7 +1045,7 @@ impl Agnus {
                     low(&mut self.sound_start[n])
                 }
             }
-            0x0e0..=0x0f6 => {
+            0x0e0..=0x0fe if self.aga || register < 0x0f8 => {
                 let n = (register as usize - 0x0e0) / 4;
                 if register & 2 == 0 {
                     high(&mut self.plane[n])
@@ -914,6 +1054,8 @@ impl Agnus {
                 }
             }
             0x100 => self.bplcon0 = value,
+            RESOLUTION => self.resolution = value,
+            0x1fc if self.aga => self.fmode = value,
             0x02a => self.long = value & 0x8000 != 0,
             0x108 => self.modulo[0] = (value & 0xfffe) as i16,
             0x10a => self.modulo[1] = (value & 0xfffe) as i16,

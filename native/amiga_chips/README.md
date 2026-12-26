@@ -1,7 +1,7 @@
-# The Amiga's OCS and ECS chips in Rust (RR-Chips)
+# The Amiga's OCS, ECS and AGA chips in Rust (RR-Chips)
 
 The Amiga's second core, in development and offered to no player (`retrorecomp/machine_cores.py`, [AMIGA.md](../../docs/AMIGA.md)). One small MIT library of our own, no
-dependency, with a C interface (`include/rr_amiga_chipset.h`): Agnus (OCS/ECS, PAL and NTSC) with its Copper and its Blitter, Denise (OCS/ECS), Paula with the Amiga 500's two filters, the two
+dependency, with a C interface (`include/rr_amiga_chipset.h`): Agnus (OCS/ECS, PAL and NTSC) or the Amiga 1200's Alice with their Copper and their Blitter, Denise (OCS/ECS) or Lisa, Paula with the Amiga 500's two filters, the two
 CIAs, the keyboard and the control ports, and `machine`, which joins them with the memory map and the CPU's bus. Written with an AI (Claude) for Lorenzo Castelletta.
 
 One call moves the machine by one colour clock; another is a word or byte the CPU reads or writes, which answers with the data and the clocks the CPU had to wait. The states are plain
@@ -14,13 +14,13 @@ These chips are emulated, clock by clock, in our own code: they are not a transl
 
 ## Try it
 
-- `cargo test`: fifty short tests, no other tool needed.
+- `cargo test`: fifty-eight short tests, no other tool needed.
 - `cargo run --release --example screen -- screen.bmp`: a whole screen by Agnus and Denise together: two playfields, a sky the Copper changes line by line, sprites, a high
   resolution band. `--example tune -- tune.wav`: twenty seconds of a tune of our own, played by Agnus and Paula. `bus` and `picture` draw one chip's work each, `fine` the ECS's super high resolution.
-- `python -B tools/amiga_chips_selftest.py` (from Retro-Recomp's root): an authored WHDLoad install, no game and no ROM, converted and played on both machines.
+- `python -B tools/amiga_chips_selftest.py` (from Retro-Recomp's root): an authored WHDLoad install, no game and no ROM, converted and played on vAmiga's machine and on ours; `--a1200` for the Amiga 1200.
 - `python -B check/run.py --rr <Retro-Recomp source folder>`: each chip and the whole machine against vAmiga (Retro-Recomp's pinned one) on random scenes and programs. It writes
   only in `--work`. `--scenes` and `--first` choose how many scenes, and which. The numbers name the same scenes with clang only: GCC works out a call's arguments in another order.
-- A game: set `RETRO_RECOMP_AMIGA_CHIPS=1` and convert it with `--amiga-core chips`. It is measured and not published. An install whose name says NTSC gets the 60 Hz machine; `RR_ECS=1` gives any of them the ECS Denise.
+- A game: set `RETRO_RECOMP_AMIGA_CHIPS=1` and convert it with `--amiga-core chips`. It is measured and not published. An install whose name says NTSC gets the 60 Hz machine; `RR_ECS=1` gives any of them the ECS Denise. For an Amiga 1200 install: `--a1200-core chips`.
 
 ## What was compared
 
@@ -83,6 +83,45 @@ Random scenes and programs, « like vAmiga », never run before, Linux, 25 Decem
 **Apidya and Crime Wave misbehave with vAmiga and with these chips alike**, so equality hides it. It comes from their WHDLoad slaves, written for faster Amigas; nothing here changes them. Apidya's walks the whole Copper list at each change of picture, about 50 lines at 7 MHz: the change misses the vertical blank, and
 sprites vanish or are cut. Crime Wave's reads a word at an odd address, which a 68000 answers with an address error: black screen after the manual page.
 
+## The Amiga 1200
+
+`rr_machine_init_1200` (`Machine::amiga_1200`) makes the other machine: Alice (`agnus.rs`, `copper.rs`, `lib.rs`: fetches of one, two and four words, eight planes, scan doubling), Lisa (`lisa.rs`: 256 colours of 24 bits, HAM8, the extended scroll and window, wide
+sprites, super high resolution), the same Paula and CIAs, and the bus as a 68EC020 at 14 MHz sees it. PAL only. The CPU is Moira's 68EC020 with its instruction cache.
+
+**References.** vAmiga, whose own manual calls its AGA part incomplete; and Amiberry 8.6.0, looked at from outside with programs of our own, where vAmiga leaves something out or the two disagree: BPLCON4, half-brite, HAM6 and dual playfields with AGA's banks, late sprite words, the Blitter's
+busy flag. There we follow Amiberry; `rr_lisa_habits` gives vAmiga's ways back for the comparisons.
+
+Random scenes and programs, « like vAmiga », in this repository, Linux, 26 December 2026, 60 of each kind (`check/run.py --scenes 60`):
+
+| What | Run | Differ | Compared at every |
+|---|---|---|---|
+| Alice: scenes, six kinds | 360 | 0 | clock |
+| Lisa: scenes, six kinds | 360 | 2 | pixel |
+| The whole Amiga 1200: random 68EC020 programs, seven kinds | 420 | 2 | instruction |
+
+- Those that differ are of the kinds where registers are written at any moment. Longer runs before the move, 2,400 scenes each: 3 for Alice, 17 for Lisa; about 2,000 programs for the machine, one kind among them with differences. The first differences were not worked out one by one.
+- **Games** (the player's own installs, nothing of them is here), converted by Retro-Recomp 1.15.6 on 25 December 2026, before the chips were moved here: The Chaos Engine, Slam Tilt, Super Stardust, Zool 2, Alien Breed 3D: picture, RAM and registers equal to the reference after every frame, 82,567 frames with the
+  interpreted CPU (three random scripts) and 50,000 with the translated game. Banshee, Pinball Illusions and Roadkill need the player's Kickstart 3.1: up to 18,000 frames a game, the first two equal; Roadkill's picture differs in one frame a script, its RAM in 0 to 187 frames of 8,000, by a byte in the one looked at: a sprite
+  collision that vAmiga misses, most likely from a line whose video mode changes halfway. Not proven.
+- **In this repository**, 26 December 2026, 2,400 frames a game with the translated game: Super Stardust, The Chaos Engine, Zool 2 and Banshee (the last with the Kickstart): picture, RAM and registers equal to today's Retro-Recomp after every frame. Interpreted: one instruction a script in Banshee, none in the others.
+  The other four games were not run again after the move.
+- Their Windows executables gave the same picture, sound, RAM and registers as the Linux ones under Wine (500 to 1,200 frames each).
+- Lorenzo played Super Stardust, The Chaos Engine and Banshee on Windows. What he found, now corrected: the first two points below, and a picture that shrank for a moment when a game opened a larger window.
+
+What the player gets and vAmiga's machine does not do, all switched off in the « like vAmiga » comparisons:
+
+- **The instruction cache.** WHDLoad starts a game with the 68EC020's cache off and a slave turns it on with `resload_SetCPU` (bit 8 of its modes), as seven of these eight games do. Retro-Recomp leaves that call without effect: Super Stardust then has no time to count the bonus at the end of a level and stays there. The session here obeys it.
+- **The Blitter's busy flag.** With the cache on, that game reads DMACONR a few clocks after BLTSIZE. vAmiga raises the flag when the blit begins, too late: the mission texts were garbled. Amiberry shows it at the first read, always (2,000 blits for each of 8 delays, with 0, 4 and 8 planes). Alice has it from the write that starts the blit.
+- **The Kickstart's bus.** vAmiga, as Retro-Recomp uses it, reads the ROM of a 1200 over 16 bits; here it has 32.
+- A blit started by BLTSIZH, and the Copper after an odd clock at a line's end.
+
+The cache and the busy flag are faults of Retro-Recomp's own Amiga 1200 too, and a separate request corrects them there. Once it is merged, « like vAmiga » must follow it: the reference then has the cache and the early flag.
+
+The window shown follows the game, DIWHIGH's quarters of a pixel and lines past 255 included (`rr_machine_take_window`, in super high resolution pixels for every machine). A window open for a single frame does not count.
+In one script of Alien Breed 3D a sprite stands in the last 18 pixels of the picture, past the window shown, where vAmiga never draws one (`lines_past_the_end`).
+
+Not covered: 60 Hz, floppy disks, the serial port's input, a fast RAM card's own timing, HAM and dual playfield changes in mid-line.
+
 ## Where we leave vAmiga on purpose
 
 The check stops the scene there, or sets the lines aside, and counts them. None of these was checked on a real Amiga.
@@ -143,7 +182,7 @@ CIAs and keyboard:
 - Two illegal modes follow vAmiga without a document to support them: hold and modify in high resolution is ignored, and which of the two high resolution pixels
   counts for a sprite's collision.
 - No disk (DMA, controller, its interrupts), no serial port, no paddles (POTxDAT). A write to VPOSW sets LOF and does not move the beam; VHPOSW does nothing.
-- No Kickstart has run on the machine. Not there either: Amiga 1200, multiplayer, CD32 pads, a faster CPU.
+- No Kickstart has run on the Amiga 500's machine. Not there either: multiplayer, CD32 pads, a faster CPU.
 - The two filters follow the circuit's component values and are tested against its formula, within 3 %. They were not compared with vAmiga's or with a real Amiga. The change of rate is
   an average of the clocks of each sample.
 - Speed was measured for the Blitter alone: about the same as vAmiga's (9 to 13 ns a slot, both).

@@ -328,6 +328,10 @@ impl Cia {
         if self.like_vamiga && port == 0 {
             pins = pins & !0x40 | self.outside[0] & 0x40;
         }
+        if port == 0 {
+            // A joystick's button ties its pin to ground, whatever the program drives there.
+            pins &= self.outside[0] | 0x3f;
+        }
         pins
     }
 

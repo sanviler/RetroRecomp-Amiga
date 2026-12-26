@@ -3,7 +3,8 @@ use crate::agnus::{Agnus, Bus};
 use crate::cia::Cia;
 use crate::denise::{Denise, FINE_PIXELS, PIXELS};
 use crate::keyboard::Keyboard;
-use crate::machine::{Machine, Memory, PICTURE_LINES};
+use crate::lisa::{self, Lisa};
+use crate::machine::{Machine, Memory, Video, PICTURE_LINES, WIDE_WIDTH};
 use crate::paula::{Paula, Requests};
 use crate::ports::Port;
 use crate::sound::Sound;
@@ -88,6 +89,9 @@ pub struct RrBus {
     pub address: u32,
     pub data: u16,
     pub register: u16,
+    /// Alice's wide fetches: the words after `data`, and how many the fetch gave in all.
+    pub more: [u16; 3],
+    pub words: u16,
 }
 
 #[no_mangle]
@@ -100,6 +104,17 @@ pub extern "C" fn rr_agnus_size() -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn rr_agnus_init(at: *mut Agnus, v: u16, h: u16) {
     let mut agnus = Agnus::new();
+    (agnus.v, agnus.h) = (v, h);
+    at.write(agnus);
+}
+
+/// The Amiga 1200's Alice, in the place of an Agnus.
+///
+/// # Safety
+/// `at` points to `rr_agnus_size()` writable bytes, aligned to 8.
+#[no_mangle]
+pub unsafe extern "C" fn rr_alice_init(at: *mut Agnus, v: u16, h: u16) {
+    let mut agnus = Agnus::alice();
     (agnus.v, agnus.h) = (v, h);
     at.write(agnus);
 }
@@ -125,12 +140,16 @@ pub unsafe extern "C" fn rr_agnus_clock(
         address,
         data,
         register,
+        more,
+        words,
     } = (*agnus).clock(std::slice::from_raw_parts_mut(ram, ram_size));
     *out = RrBus {
         owner: owner as u32,
         address,
         data,
         register,
+        more,
+        words: words as u16,
     };
 }
 
@@ -524,6 +543,8 @@ pub struct RrMemory {
     pub sample_room: u32,
     /// 2: `picture` has room for two, and takes the frames in turn. Else one.
     pub pictures: u32,
+    /// An Amiga 1200's picture in place of `picture`: 1816 times 313 pixels, or null.
+    pub wide: *mut u32,
 }
 
 unsafe fn slice<'a, T>(at: *mut T, size: usize) -> &'a mut [T] {
@@ -545,6 +566,10 @@ unsafe fn memory<'a>(m: *const RrMemory, machine: *const Machine) -> Memory<'a> 
             m.picture,
             width * PICTURE_LINES * m.pictures.clamp(1, 2) as usize,
         ),
+        wide: slice(
+            m.wide,
+            WIDE_WIDTH * PICTURE_LINES * m.pictures.clamp(1, 2) as usize,
+        ),
         samples: slice(m.samples, m.sample_room as usize),
     }
 }
@@ -560,6 +585,23 @@ pub extern "C" fn rr_machine_size() -> usize {
 pub unsafe extern "C" fn rr_machine_init(at: *mut Machine, v: u16, h: u16, tick: u32, rate: u32) {
     let mut machine = Machine::new(v, h, tick as u8);
     machine.sound = (rate != 0).then(|| Sound::new(rate, true));
+    at.write(machine);
+}
+
+/// The same for an Amiga 1200.
+///
+/// # Safety
+/// See `rr_machine_init`.
+#[no_mangle]
+pub unsafe extern "C" fn rr_machine_init_1200(
+    at: *mut Machine,
+    v: u16,
+    h: u16,
+    tick: u32,
+    rate: u32,
+) {
+    let mut machine = Machine::amiga_1200(v, h, tick as u8);
+    machine.sound = (rate != 0).then(|| Sound::new(rate, false));
     at.write(machine);
 }
 
@@ -618,6 +660,13 @@ pub unsafe extern "C" fn rr_machine_take_window(m: *mut Machine, window: *mut u1
 }
 
 /// # Safety
+/// See `rr_machine_clock`. The CPU waits as for an access to a CIA, and makes none: the colour clocks that took.
+#[no_mangle]
+pub unsafe extern "C" fn rr_machine_wait_for_cia(m: *mut Machine, mem: *const RrMemory) -> u32 {
+    (*m).wait_for_cia(&mut memory(mem, m))
+}
+
+/// # Safety
 /// See `rr_machine_clock`. See `Machine::overlay_over`.
 #[no_mangle]
 pub unsafe extern "C" fn rr_machine_end_overlay(m: *mut Machine) {
@@ -632,7 +681,9 @@ pub unsafe extern "C" fn rr_machine_like_vamiga(m: *mut Machine, on: i32, mouse:
     (*m).agnus.like_vamiga = on & 1 != 0;
     (*m).keyboard.like_vamiga = on & 1 != 0;
     (*m).cia[0].like_vamiga = mouse != 0;
-    (*m).denise.like_vamiga = on != 0;
+    if let Video::Denise(denise) = &mut (*m).video {
+        denise.like_vamiga = on != 0;
+    }
 }
 
 /// # Safety
@@ -661,6 +712,53 @@ pub unsafe extern "C" fn rr_machine_write(
     byte: i32,
 ) -> u32 {
     (*m).write(&mut memory(mem, m), address, value, byte != 0)
+}
+
+/// # Safety
+/// See `rr_machine_clock`. An Amiga 1200's read of 32 bits in one clock of the bus.
+#[no_mangle]
+pub unsafe extern "C" fn rr_machine_read_long(
+    m: *mut Machine,
+    mem: *const RrMemory,
+    address: u32,
+    waited: *mut u32,
+) -> u32 {
+    let (value, clocks) = (*m).read_long(&mut memory(mem, m), address);
+    *waited = clocks;
+    value
+}
+
+/// # Safety
+/// See `rr_machine_read_long`.
+#[no_mangle]
+pub unsafe extern "C" fn rr_machine_write_long(
+    m: *mut Machine,
+    mem: *const RrMemory,
+    address: u32,
+    value: u32,
+) -> u32 {
+    (*m).write_long(&mut memory(mem, m), address, value)
+}
+
+/// A write to a register of Denise or Lisa from outside the bus, for the state a machine starts in.
+///
+/// # Safety
+/// See `rr_machine_clock`.
+#[no_mangle]
+pub unsafe extern "C" fn rr_machine_video_write(m: *mut Machine, register: u16, value: u16) {
+    (*m).video.write(register, value)
+}
+
+/// Lisa inside an Amiga 1200, or null.
+///
+/// # Safety
+/// See `rr_machine_clock`.
+#[no_mangle]
+pub unsafe extern "C" fn rr_machine_lisa(m: *mut Machine) -> *mut Lisa {
+    match &mut (*m).video {
+        Video::Lisa(lisa) => lisa,
+        Video::Denise(_) => std::ptr::null_mut(),
+    }
 }
 
 /// # Safety
@@ -731,4 +829,61 @@ pub unsafe extern "C" fn rr_machine_keyboard(m: *mut Machine) -> *mut Keyboard {
 #[no_mangle]
 pub unsafe extern "C" fn rr_machine_port(m: *mut Machine, second: u32) -> *mut Port {
     &mut (*m).ports[(second & 1) as usize]
+}
+
+#[no_mangle]
+pub extern "C" fn rr_lisa_size() -> usize {
+    std::mem::size_of::<Lisa>()
+}
+
+/// # Safety
+/// `at` points to `rr_lisa_size()` writable bytes, aligned to 8.
+#[no_mangle]
+pub unsafe extern "C" fn rr_lisa_init(at: *mut Lisa) {
+    at.write(Lisa::new());
+}
+
+/// # Safety
+/// `lisa` was given to `rr_lisa_init`.
+#[no_mangle]
+pub unsafe extern "C" fn rr_lisa_write(lisa: *mut Lisa, register: u16, value: u16) {
+    (*lisa).write(register, value);
+}
+
+/// # Safety
+/// `lisa` was given to `rr_lisa_init`; `bus` is what `rr_agnus_clock` gave; `out` has room for eight pixels.
+#[no_mangle]
+pub unsafe extern "C" fn rr_lisa_clock(
+    lisa: *mut Lisa,
+    h: u16,
+    bus: *const RrBus,
+    out: *mut [u32; lisa::PIXELS],
+) {
+    let b = &*bus;
+    let words = (*lisa).words(&Bus {
+        owner: b.owner as u8,
+        data: b.data,
+        register: b.register,
+        more: b.more,
+        ..Default::default()
+    });
+    *out = (*lisa).clock(h, b.register, words);
+}
+
+/// CLXDAT as a read gives it; the read clears it.
+///
+/// # Safety
+/// `lisa` was given to `rr_lisa_init`.
+#[no_mangle]
+pub unsafe extern "C" fn rr_lisa_collisions(lisa: *mut Lisa) -> u16 {
+    (*lisa).collisions()
+}
+
+/// For the check against vAmiga only: see `Lisa::habits`.
+///
+/// # Safety
+/// `lisa` was given to `rr_lisa_init`.
+#[no_mangle]
+pub unsafe extern "C" fn rr_lisa_habits(lisa: *mut Lisa, habits: u8) {
+    (*lisa).habits = habits;
 }

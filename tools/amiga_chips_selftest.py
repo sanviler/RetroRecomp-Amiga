@@ -1,6 +1,6 @@
 """Convert an authored WHDLoad install on the Amiga's core in development (RR-Chips) and compare it with vAmiga: no game, no ROM, no Kickstart.
 
-    python -B tools/amiga_chips_selftest.py [--frames 1500] [--ntsc] [--work .build/amiga-chips-selftest]
+    python -B tools/amiga_chips_selftest.py [--frames 1500] [--ntsc | --a1200] [--work .build/amiga-chips-selftest]
 
 The install is the slave of tools/amiga_rollback_selftest.py, whose blits fall on the picture here: a copper list, blits of a size that follows
 the frame count, a sample on an audio channel, five kinds of interrupts, resload's LoadFile and SaveFile, and CIA-A's PA0, the ROM overlay's line,
@@ -39,12 +39,15 @@ def main() -> int:
     parser.add_argument('--frames', type=int, default=1500, help='frames of each route (1,000 at least)')
     parser.add_argument('--work', type=Path, default=ROOT / '.build' / 'amiga-chips-selftest')
     parser.add_argument('--ntsc', action='store_true', help='the same install on the 60 Hz machine; RR_ECS=1 gives either the ECS Denise')
+    parser.add_argument('--a1200', action='store_true', help='the same install on the Amiga 1200')
     arguments = parser.parse_args()
+    if arguments.ntsc and arguments.a1200:
+        parser.error('RR-Chips has no 60 Hz Amiga 1200 yet')
     from retrorecomp import amiga_chips
     arguments.work.mkdir(parents=True, exist_ok=True)
     path = arguments.work.resolve() / ('Authored_NTSC.lha' if arguments.ntsc else 'Authored.lha')
     path.write_bytes(install())
-    done = amiga_chips.trial(path, title='Authored', frames=arguments.frames)
+    done = amiga_chips.trial(path, title='Authored', frames=arguments.frames, system=amiga_chips.A1200 if arguments.a1200 else 'amiga')
     print(json.dumps(done['routes'], indent=1))
     passed = done['followed_the_reference'] and not any(row['interpreted_opcodes'] for row in done['routes'])
     print('Check passed' if passed else 'Check FAILED')

@@ -164,11 +164,9 @@ impl Denise {
         out
     }
 
-    /// The columns DIWSTRT, DIWSTOP and DIWHIGH name: the first inside the display window, and the first after it. A window that does
-    /// not close on its line reaches the last column.
+    /// The columns DIWSTRT, DIWSTOP and DIWHIGH name: the first inside the display window, and the first after it.
     pub fn window(&self) -> [u16; 2] {
-        let [start, stop] = self.window;
-        [start, if stop > start { stop } else { 0x1ff }]
+        self.window
     }
 
     /// A register write, by the CPU, the Copper or a fetch, in the present colour clock. A colour counts at once; the delays of the

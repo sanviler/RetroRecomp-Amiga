@@ -165,6 +165,11 @@ impl Copper {
         }
     }
 
+    /// A line has 227 clocks: two after its last odd one comes an even one.
+    pub(crate) fn line_over(&mut self) {
+        self.odd = 0;
+    }
+
     /// One clock nobody before the Copper took. It uses the even ones; the line ends with $E1 in place of $E0.
     pub(crate) fn slot(&mut self, agnus: &Agnus, ram: &[u8]) -> Bus {
         let h = agnus.h;

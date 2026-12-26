@@ -1,4 +1,4 @@
-"""The Amiga 500's core in development, RR-Chips (retrorecomp/amiga_chips.py): offered to a developer only, publishing nothing, and what its
+"""The Amiga 500's and the Amiga 1200's core in development, RR-Chips (retrorecomp/amiga_chips.py): offered to a developer only, publishing nothing, and what its
 comparison counts. No game, no ROM, no compiler: tools/amiga_chips_selftest.py converts an authored install with it."""
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ class OfferedTests(unittest.TestCase):
         with patch.dict(os.environ), patch('shutil.which', return_value='cargo'):
             os.environ.pop(amiga_chips.SWITCH, None)
             self.assertFalse(amiga_chips.offered())
-            self.assertEqual([core.id for core in machine_cores.offered('amiga')], ['vamiga'])
+            self.assertEqual([[core.id for core in machine_cores.offered(system)] for system in ('amiga', 'a1200')], [['vamiga'], ['vamiga']])
 
     def test_a_developer_asks_for_it_from_the_source_with_cargo(self):
         with patch.dict(os.environ, {amiga_chips.SWITCH: '1'}):
@@ -53,8 +53,18 @@ class ConverterTests(unittest.TestCase):
         with patch('retrorecomp.amiga_conversion.is_floppy', return_value=False) as floppy:
             self.assertEqual(amiga_chips.refused(source, None), '')
             self.assertIn('Kickstart', amiga_chips.refused(source, object()))
+            with patch('retrorecomp.amiga_conversion.ntsc_install', return_value=False) as ntsc:
+                self.assertEqual(amiga_chips.refused(source, object(), 'a1200'), '')
+                ntsc.return_value = True
+                self.assertIn('60 Hz', amiga_chips.refused(source, None, 'a1200'))
             floppy.return_value = True
             self.assertIn('floppy', amiga_chips.refused(source, None))
+
+    def test_the_amiga_1200_has_its_own_kickstart_option(self):
+        with patch.object(amiga_chips, 'trial', return_value={'routes': [self.ROW], 'followed_the_reference': True, 'report': 'r'}) as trial:
+            with self.assertRaises(amiga_chips.NothingPublished):
+                amiga_chips.convert_1200('Game.lha', a1200_kickstart='kick.rom')
+        self.assertEqual((trial.call_args.kwargs['system'], trial.call_args.kwargs['amiga_kickstart']), ('a1200', 'kick.rom'))
 
 
 class DeniseTests(unittest.TestCase):

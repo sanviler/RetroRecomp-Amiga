@@ -21,6 +21,15 @@ impl Board {
         board
     }
 
+    /// An Amiga 1200.
+    fn amiga_1200() -> Self {
+        let mut board = Self::at_power_on();
+        board.machine = Machine::amiga_1200(0, 0, 4);
+        board.write(0xbf_e201, 3, true);
+        board.write(0xbf_e001, 2, true);
+        board
+    }
+
     fn at_power_on() -> Self {
         let mut rom = vec![0; 0x4_0000];
         rom[..4].copy_from_slice(&[0x11, 0x11, 0x4e, 0xf9]);
@@ -41,6 +50,7 @@ impl Board {
             fast: &mut self.fast,
             rom: &self.rom,
             picture: &mut self.picture,
+            wide: &mut [],
             samples: &mut [],
         };
         act(&mut self.machine, &mut memory)
@@ -235,16 +245,17 @@ fn the_ecs_and_sixty_hertz_show_in_the_registers_and_the_picture() {
 
 #[test]
 fn the_window_of_a_frame_is_the_box_around_those_of_its_lines() {
-    let mut board = Board::new();
-    board.custom(0x08e, 0x2c81);
-    board.custom(0x090, 0x2cc1);
-    board.beam_to(100, 10);
-    board.custom(0x08e, 0x2c71);
-    board.beam_to(150, 10);
-    board.custom(0x090, 0x2cd1);
-    board.custom(0x08e, 0x2c81);
-    board.beam_to(310, 0);
-    assert_eq!(board.machine.window, [0x71, 0x2c, 0x1d1, 0x12c]);
+    for mut board in [Board::new(), Board::amiga_1200()] {
+        board.custom(0x08e, 0x2c81);
+        board.custom(0x090, 0x2cc1);
+        board.beam_to(100, 10);
+        board.custom(0x08e, 0x2c71);
+        board.beam_to(150, 10);
+        board.custom(0x090, 0x2cd1);
+        board.custom(0x08e, 0x2c81);
+        board.beam_to(310, 0);
+        assert_eq!(board.machine.window, [4 * 0x71, 0x2c, 4 * 0x1d1, 0x12c]);
+    }
 }
 
 #[test]
@@ -252,6 +263,57 @@ fn a_closed_window_is_not_noted() {
     let mut board = Board::new();
     board.beam_to(310, 0);
     assert_eq!(board.machine.window, [0; 4]);
+}
+
+#[test]
+fn diwhigh_moves_the_window_by_quarters_of_a_pixel_and_past_line_255() {
+    let mut board = Board::amiga_1200();
+    board.custom(0x08e, 0x2c81);
+    board.custom(0x090, 0x30c1);
+    // Stop: column $1C1 and 3/4, line $130; start: column $81 and 1/4, line $2C.
+    board.custom(0x1e4, 0x2000 | 3 << 11 | 1 << 8 | 1 << 3);
+    board.beam_to(312, 0);
+    assert_eq!(
+        board.machine.window,
+        [4 * 0x81 + 1, 0x2c, 4 * 0x1c1 + 3, 0x130]
+    );
+}
+
+#[test]
+fn a_window_that_stops_before_it_starts_is_open_to_the_end_of_the_line() {
+    let mut board = Board::amiga_1200();
+    board.custom(0x08e, 0x2c81);
+    board.custom(0x090, 0xf441);
+    board.custom(0x1e4, 0);
+    board.beam_to(310, 0);
+    assert_eq!(board.machine.window, [4 * 0x81, 0x2c, u16::MAX, 0xf4]);
+}
+
+#[test]
+fn a_window_that_starts_before_the_counter_does_never_opens() {
+    let mut board = Board::amiga_1200();
+    board.custom(0x08e, 0x2c01);
+    board.custom(0x090, 0x2cc1);
+    board.beam_to(310, 0);
+    assert_eq!(board.machine.window, [0; 4]);
+}
+
+#[test]
+fn alice_is_busy_from_the_write_that_starts_the_blit() {
+    let mut board = Board::amiga_1200();
+    board.custom(0x096, 0x8240);
+    board.custom(0x040, 0x0100);
+    board.write(0xdf_f058, 0x0182, false);
+    assert_ne!(board.read(0xdf_f002).0 & 0x4000, 0);
+    // vAmiga shows it when the blit begins.
+    let mut board = Board::amiga_1200();
+    board.machine.agnus.like_vamiga = true;
+    board.custom(0x096, 0x8240);
+    board.custom(0x040, 0x0100);
+    board.write(0xdf_f058, 0x0182, false);
+    assert_eq!(board.read(0xdf_f002).0 & 0x4000, 0);
+    board.clocks(8);
+    assert_ne!(board.read(0xdf_f002).0 & 0x4000, 0);
 }
 
 #[test]
@@ -263,9 +325,9 @@ fn diwhigh_widens_the_window_noted() {
     // The window's start keeps its high bit clear; its stop loses the one DIWSTOP implies, then has it again.
     board.custom(0x1e4, 0x0100);
     board.beam_to(100, 10);
-    assert_eq!(board.machine.window[..3], [0x81, 0x2c, 0x1ff]);
+    assert_eq!(board.machine.window[..3], [4 * 0x81, 0x2c, u16::MAX]);
     board.machine.window = [0; 4];
     board.custom(0x1e4, 0x2100);
     board.beam_to(150, 0);
-    assert_eq!(board.machine.window, [0x81, 100, 0x140, 150]);
+    assert_eq!(board.machine.window, [4 * 0x81, 100, 4 * 0x140, 150]);
 }
