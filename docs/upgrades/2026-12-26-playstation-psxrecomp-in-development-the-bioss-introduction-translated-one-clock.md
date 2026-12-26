@@ -11,5 +11,8 @@ Nothing changes for a player: Beetle PSX stays the PlayStation's core and the on
 - The game is one file, with its discs and the BIOS in it. The discs are read there, an EBOOT's without being inflated first; nothing of them is copied at a start.
 - A quick state holds the whole console, and one saved while an interrupt waits goes on as the console that was saved (Metal Gear Solid did not).
   The conversion's check of 26 December found it; the correction is the third we carry on the engine ([UPSTREAMS.md](UPSTREAMS.md)).
+- A quick state names the engine and the settings of the game that saved it, and one of another build is refused.
+- The page, the report, the log and the notices say that the game's file holds the player's disc and BIOS and is not to be shared. The report counts
+  what a player's own start leaves to the interpreter beside the routes' counts.
 
 **What moves:** no stamp a player has; only `psx/psxrecomp`, which is in no release.
