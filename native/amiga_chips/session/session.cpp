@@ -297,7 +297,9 @@ static bool enter_slave(const RrAmigaGame *game, const SlaveHeader &h, int64_t c
     if (rr_resload_call(&boot, 0x50, regs) != RR_RESLOAD_RETURN) return fail(error, error_size, std::string("Slave relocation: ") + boot.message);
     const uint32_t loader = slave_area + peek16(slave_area + 24); // ws_GameLoader
     if (exp_base) poke32(slave_area + 32, exp_base);
-    poke(nullptr, slave_area + 30, 0x78); // ws_keydebug as WHDLoad leaves it, a code no key sends (as in RR's session)
+    // ws_keydebug as WHDLoad leaves it, a code no key sends, and no key that quits, both as in RR's session. A slave older than version 4 has neither byte.
+    if (h.version >= 4) poke(nullptr, slave_area + 30, RR_RESLOAD_NO_KEY);
+    const int unquit = rr_resload_remove_quit_key(&S->rl, (uint32_t)n);
     S->rl.exp_mem = exp_base;
     if (rr_resload_load_slave_kickstart(&S->rl) != RR_RESLOAD_RETURN) return fail(error, error_size, std::string("Kickstart: ") + S->rl.message);
 
@@ -316,6 +318,7 @@ static bool enter_slave(const RrAmigaGame *game, const SlaveHeader &h, int64_t c
     char line[160];
     snprintf(line, sizeof line, "slave v%u flags %04x base %06x exp %06x@%06x slave %06x loader %06x resload %06x\n", h.version, h.flags, h.base_mem, h.exp_size, exp_base, slave_area, loader, S->resload_table);
     S->log += line;
+    if (unquit) snprintf(line, sizeof line, "slave: %d quit key comparison(s) of its own removed\n", unquit), S->log += line;
     return true;
 }
 
@@ -551,17 +554,10 @@ extern "C" const uint32_t *rr_amiga_picture(const RrAmigaSession *s, int *width,
     *width = RR_AMIGA_PICTURE_WIDTH, *height = s->rows;
     return s->picture.data();
 }
-// The player adds this box to the one the export measured, and never makes it smaller. A game that opens the usual window (32 to 672) wider
-// on one side in some of its screens, as Pinball Dreams does for its menu, would leave the others beside the middle: the narrower margin
-// then counts on both sides.
+// The player adds this box to the one the export measured, never makes it smaller, and keeps in the middle what was there (rrhk_amiga.inc).
 extern "C" int rr_amiga_viewport(const RrAmigaSession *s, int *x, int *y, int *w, int *h) {
     if (!s->view[2]) return 0;
-    int left = s->view[0], right = s->view[2];
-#ifdef RR_AMIGA_LINKED
-    if (RR_AMIGA_VIEW_W) left = std::min(left, RR_AMIGA_VIEW_X), right = std::max(right, RR_AMIGA_VIEW_X + RR_AMIGA_VIEW_W);
-#endif
-    if (left <= 32 && right >= RR_AMIGA_PICTURE_WIDTH - 32) left = std::min(left, RR_AMIGA_PICTURE_WIDTH - right), right = RR_AMIGA_PICTURE_WIDTH - left;
-    *x = left, *y = s->view[1], *w = right - left, *h = s->view[3] - s->view[1];
+    *x = s->view[0], *y = s->view[1], *w = s->view[2] - s->view[0], *h = s->view[3] - s->view[1];
     return 1;
 }
 extern "C" size_t rr_amiga_audio(RrAmigaSession *s, int16_t *pcm, size_t capacity) {

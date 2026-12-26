@@ -69,8 +69,8 @@ All with vAmiga, on Linux with clang, 24 December 2026, on scenes never run befo
   one gain, one delay and the sides exchanged. It comes 3.2 ms earlier; channels 0 and 3 are left, 1 and 2 right, while today's games have them the other way round; a side does not leak into
   the other (6 of 35 parts in today's games). The other games' sound was heard, not compared.
 - Interpreted instructions were 0 to 16 % in the short scripts and up to 59 % in a long one, past what the conversion had seen: it is the translation's coverage, the same with either machine.
-- The picture's window: the box around the display windows of a frame (`rr_machine_take_window`) equals the reference's on one route of each game. One difference on purpose: where a game opens a
-  window wider on one side, the other side gets the same margin.
+- The picture's window: the box around the display windows of a frame (`rr_machine_take_window`) equals the reference's on one route of each game. When a window wider on one side is
+  shown with the same margin on both is Retro-Recomp's choice (`display_window`, `rrhk_amiga.inc`), the same for both cores.
 
 ## The ECS
 
