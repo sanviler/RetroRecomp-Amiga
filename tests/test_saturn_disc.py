@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from retrorecomp import saturn, saturn_disc, saturn_title
+from retrorecomp.core import ConversionError
 from retrorecomp.systems import UnsupportedConsoleError
 from retrorecomp.systems.registry import all_profiles
 from retrorecomp.systems.sega_saturn import SEGA_SATURN
@@ -65,7 +66,7 @@ def user_sectors(ip: bytes) -> list[bytes]:
     pvd[156:156 + 34] = _record(b'\0', 18, 2048, folder=True)
     sectors[16] = bytes(pvd)
     root = (_record(b'\0', 18, 2048, folder=True) + _record(b'\1', 18, 2048, folder=True) +
-            _record(b'MAIN.BIN;1', 30, 9000) + _record(b'0BOOT.BIN;1', 24, 1500))
+            _record(b'0BOOT.BIN;1', 24, 1500) + _record(b'MAIN.BIN;1', 30, 9000) + _record(b'NOTE.TXT;1', 22, 34))
     sectors[18] = root.ljust(2048, b'\0')
     return sectors
 
@@ -117,7 +118,7 @@ class DiscTests(unittest.TestCase):
         self.assertEqual(found.header.first_read_address, 0x06004000)
         self.assertEqual(found.header.zones, ('North America', 'Asia (NTSC)'))
 
-    def test_the_first_file_is_the_first_on_the_disc_not_in_the_directory(self):
+    def test_the_first_file_is_the_first_in_the_directory_not_on_the_disc(self):
         found = saturn_disc.describe(write_disc(self.folder, 'disc', header()))
         self.assertEqual(found.first_file, saturn_disc.SaturnFile('0BOOT.BIN;1', 24, 1500))
 
@@ -137,6 +138,19 @@ class DiscTests(unittest.TestCase):
         other[0:16] = b'SEGA SEGAKATANA '
         self.assertIsNone(saturn.recognise(write_disc(self.folder, 'other', bytes(other))))
         self.assertIsNone(saturn.recognise(write_disc(self.folder, 'blank', bytes(2048))))
+
+    def test_a_disc_of_another_region_is_refused_with_its_reason(self):
+        """The engine starts discs for North America and Japan (their 60 Hz clocks): another region is said before anything is built, in the
+        words i18n translates."""
+        from retrorecomp.i18n import STRINGS
+        for area in ('E', 'T', 'EA'):
+            path = write_disc(self.folder, 'other' + area, header(area=area))
+            self.assertEqual(saturn.recognise(path), f'{path.name}: {saturn_disc.OTHER_REGION}')
+            with self.assertRaisesRegex(ConversionError, 'Only North American and Japanese'):
+                saturn.read_input(path)
+        for area in ('JTUE', 'J', 'JT'):
+            self.assertIs(saturn.recognise(write_disc(self.folder, 'many' + area, header(area=area))), True)
+        self.assertEqual(STRINGS['saturn_disc_region'][0], saturn_disc.OTHER_REGION)
 
     def test_the_input_holds_the_disc_digest_and_its_files(self):
         path = write_disc(self.folder, 'disc', header(), 'split')
@@ -158,10 +172,36 @@ class TitleTests(unittest.TestCase):
         self.assertEqual(manifest['id'], 'saturn-mk-99999')
         self.assertEqual(manifest['disc']['first_read_name'], '0BOOT.BIN;1')
         self.assertEqual(manifest['disc']['first_read_bytes'], 1500)
+        # A header that loads less than the whole file (Virtua Fighter Remix: 512 KiB of 525,452 bytes): the title keeps the file's size, which
+        # is what the engine checks the disc against.
+        shorter = saturn_disc.describe(write_disc(self.folder, 'short', header(product='MK-99998', first_bytes=1024)))
+        self.assertEqual(saturn_title.manifest(shorter)['disc']['first_read_bytes'], 1500)
         self.assertEqual(manifest['disc']['track_count'], 2)
         self.assertEqual(manifest['bios_sha256'], saturn_title.saturn_bios.MPR_17933)
         for module in manifest['prepare']['function_modules']:
             self.assertNotIn('roots', module)
+
+    def test_a_disc_of_the_firmware_list_starts_through_the_firmware_and_others_do_not(self):
+        plain = saturn_title.manifest(saturn_disc.describe(write_disc(self.folder, 'plain', header(product='MK-99999'))))
+        self.assertNotIn('boot', plain)                     # the engine's default, the direct boot
+        product, version = 'MK-99997', 'V1.000'
+        listed = saturn_disc.describe(write_disc(self.folder, 'listed', header(product=product, version=version)))
+        self.enterContext(mock.patch.dict(saturn_title.FIRMWARE_BOOT, {(product, version): 'an authored test disc'}))
+        self.assertEqual(saturn_title.boot(listed), 'firmware')
+        self.assertEqual(saturn_title.manifest(listed)['boot'], 'firmware')
+        other = saturn_disc.describe(write_disc(self.folder, 'other', header(product=product, version='V9.999')))
+        self.assertEqual(saturn_title.boot(other), 'direct')   # another edition is another program
+
+    def test_a_japanese_bios_makes_a_japanese_console_started_through_its_firmware(self):
+        identity = saturn_disc.describe(write_disc(self.folder, 'japan', header(product='T-99999G', area='J')))
+        bios = saturn_title.saturn_bios.JAPAN_101
+        manifest = saturn_title.manifest(identity, bios_sha256=bios)
+        self.assertEqual((manifest['bios_sha256'], manifest['boot'], manifest['bios_name']), (bios, 'firmware', 'NTSC-J BIOS 1.01'))
+        self.assertEqual(saturn_title.area_code(bios), 1)
+        self.assertEqual(saturn_title.bios_name(saturn_title.saturn_bios.JAPAN_100), 'NTSC-J BIOS 1.00')
+        plain = saturn_title.manifest(identity)          # on MPR-17933 (a disc of both zones): North America, the direct boot
+        self.assertEqual((plain['bios_name'], saturn_title.area_code()), ('NTSC-U MPR-17933', 4))
+        self.assertNotIn('boot', plain)
 
     def test_high_ram_starts_after_the_first_file_on_a_module_boundary(self):
         identity = saturn_disc.describe(write_disc(self.folder, 'disc', header(first_bytes=0x1A000)))
@@ -182,9 +222,6 @@ class ClaimTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix='saturn-claim-'))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
-        patcher = mock.patch.object(type(SEGA_SATURN), 'available', lambda self: True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def claimants(self, path: Path) -> list[str]:
         found = []
@@ -209,12 +246,50 @@ class ClaimTests(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertNotIn('saturn', self.claimants(path))
 
-    def test_while_unavailable_a_disc_is_claimed_only_when_the_saturn_is_chosen(self):
-        path = write_disc(self.folder, 'saturn', header())
-        with mock.patch.object(type(SEGA_SATURN), 'available', lambda self: False):
-            self.assertIsNone(SEGA_SATURN.identify_path(path, '.cue', None))
-            with self.assertRaises(UnsupportedConsoleError):
-                SEGA_SATURN.identify_path(path, '.cue', 'saturn')
+    def test_a_clonecd_control_file_is_found_whatever_its_letter_case(self):
+        """Where letter case counts (Linux), the common reader looks for the image's own name with `.ccd` only."""
+        image = self.folder / 'Game.img'
+        image.write_bytes(raw_sector(0, header()))
+        self.assertIsNone(saturn_disc.sheet_naming(image))
+        control = self.folder / 'GAME.CCD'
+        control.write_text('[CloneCD]\nVersion=3\n', encoding='ascii')
+        self.assertEqual(saturn_disc.sheet_naming(image), control)
+
+    def test_a_damaged_clonecd_control_file_gives_its_reason(self):
+        from retrorecomp import saturn
+        image = self.folder / 'Game.img'
+        image.write_bytes(raw_sector(0, header()) + b''.join(raw_sector(n, bytes(2048)) for n in range(1, 20)))
+        for name, text, reason in (('Game.ccd', 'nothing of it', 'not a CloneCD control file'), ('Game.ccd', '[CloneCD]\nVersion=3\n', 'no track'),
+                                   ('GAME.CCD', '[CloneCD]\nVersion=3\n[Entry 0]\nPoint=zz\nPLBA=0\n', '')):
+            control = self.folder / name
+            control.write_text(text, encoding='ascii')
+            for given in (image, control):
+                with self.subTest(name=name, text=text, given=given.name):
+                    said = saturn.recognise(given)
+                    self.assertIsInstance(said, str)
+                    self.assertTrue(said.casefold().startswith('game.ccd: ') and reason in said, said)
+            control.unlink()
+        playlist = self.folder / 'Discs.m3u'
+        playlist.write_text('Game.ccd\n', encoding='ascii')
+        control = self.folder / 'Game.ccd'
+        control.write_text('nothing of it', encoding='ascii')
+        self.assertRegex(saturn.recognise(playlist), r'^Game\.ccd: .*not a CloneCD control file')
+        cue = self.folder / 'Game.cue'                          # read before the control file: its own fault is the one told
+        cue.write_text('FILE "Game.img"\n', encoding='ascii')
+        self.assertRegex(saturn.recognise(image), r'^Game\.cue: (?!.*Game\.ccd)')
+        self.assertRegex(saturn.recognise(control), r'^Game\.ccd: (?!.*Game\.cue)')
+        cue.unlink()
+        control.unlink()
+        image.write_bytes(raw_sector(0, b'another machine'.ljust(2048, b'\0')))
+        control.write_text('[CloneCD]\n', encoding='ascii')
+        for given in (image, control, playlist):                # nothing says it is the Saturn's: left to the other machines
+            self.assertIsNone(saturn.recognise(given))
+
+    def test_a_european_disc_is_refused_with_its_reason(self):
+        path = write_disc(self.folder, 'europe', header(area='E'))
+        self.assertEqual(self.claimants(path), ['saturn (refused)'])
+        with self.assertRaisesRegex(UnsupportedConsoleError, 'North American and Japanese'):
+            SEGA_SATURN.identify_path(path, '.cue', None)
 
 
 if __name__ == '__main__':

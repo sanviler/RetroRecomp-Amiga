@@ -45,10 +45,10 @@ fn shelf(ui: &mut Ui, data: &Json, shelf: &str, title: &str, columns: usize) {
     wall.memory.columns.insert(shelf.into(), columns);
     wall.build_shelves(&ui.games.list, &order, &names, words.each_ref().map(String::as_str), &[]);
     wall.shelf = wall.index_of(shelf);
-    wall.games = wall.sorted(&wall.shelves[wall.shelf].games.clone(), &ui.games.list);
-    wall.focus = wall.games.iter().position(|&at| ui.games.list[at].title == title).expect("the chosen game is on the shelf");
+    wall.games = wall.sorted(&wall.shelves[wall.shelf].games.clone());
+    wall.focus = wall.games.iter().position(|&at| wall.list[at].title == title).expect("the chosen game is on the shelf");
     for &at in &wall.games {
-        let key = ui.games.list[at].key.clone();
+        let key = wall.list[at].key.clone();
         let cover = file(data.get("covers").get(&key));
         wall.covers.paths.insert(key.clone(), cover.as_ref().map(|_| String::new()));
         if let Some(cover) = cover {
@@ -61,7 +61,7 @@ fn shelf(ui: &mut Ui, data: &Json, shelf: &str, title: &str, columns: usize) {
         wall.covers.paths.insert(key.clone(), Some(String::new()));
         wall.covers.keep(key, Cover { normal: icon.clone(), grown: icon, bound: (-1, -1) });
     }
-    wall.settle_aspect(&ui.games.list);
+    wall.settle_aspect();
 }
 
 /// The Actions menu of the chosen game, as the window builds it for a game with nothing particular.
@@ -75,7 +75,7 @@ fn actions(ui: &mut Ui) {
                        ui.strings.f("front_end_find_missing", &[("count", 4usize.into())]), t("front_end_refresh_cover"), t("cover_remove")],
                   vec![t("delete_game")], vec![t("front_end_leave"), t("front_end_quit")]];
     let groups = groups.into_iter().map(|group| group.into_iter().map(|label| MenuRow { label, enabled: true, act: WAct::Nothing, note: None }).collect()).collect();
-    let title = ui.wall.focused(&ui.games.list).map_or(String::new(), |game| game.title.clone());
+    let title = ui.wall.focused().map_or(String::new(), |game| game.title.clone());
     ui.wall.menu = Some(WallMenu::grouped(title, groups, 0, false));
 }
 
@@ -163,7 +163,7 @@ fn pictures() {
             let text = |key: &str| entry.get(key).str().to_string();
             let held = entry.get("handheld").arr();
             let system = System { id: text("id"), label: text("label"), name: text("name"), video_modes: entry.get("video_modes").arr().iter().map(|mode| mode.str().to_string()).collect(),
-                                  fallback_display: text("fallback_display"), session: entry.get("session").bool(), memory: None,
+                                  fallback_display: text("fallback_display"), bundles: false, session: entry.get("session").bool(), memory: None,
                                   handheld: (held.first().is_some_and(Json::bool), held.get(1).is_some_and(Json::bool)), family: text("family"), maker: text("maker"), tip: text("tip") };
             ui.system_order.push(system.id.clone());
             ui.systems.insert(system.id.clone(), system);
@@ -209,6 +209,7 @@ fn pictures() {
                 ui.options.space.insert("disk".into(), Json::parse(r#"{"phase":"measured","removable":12,"removable_size":3221225472,"kept":1,"kept_size":1048576}"#).unwrap());
                 ui.options.space.insert("store".into(), Json::parse(r#"{"phase":"measured","used":524288000,"free":1073741824,"available":true}"#).unwrap());
                 ui.options.account = (true, Some("player@example.org".into()));
+                ui.options.show(crate::options::Part::Machines);
                 ui.options_open = true;
             }
             "Leaderboard" => {
@@ -237,8 +238,10 @@ fn pictures() {
             layout = view::layout(&ui, &mut text, s, size);
         }
         if (name, language) == ("Options", "ja") {
-            let foot = layout.options.as_ref().map_or(0, |placed| crate::options::most_scroll(&placed.columns[0]));
-            ui.options.scroll[0] = foot;
+            ui.options.show(crate::options::Part::Appearance);
+            layout = view::layout(&ui, &mut text, s, size);
+            let foot = layout.options.as_ref().map_or(0, |placed| crate::options::most_scroll(&placed.columns[crate::options::PANEL]));
+            ui.options.scroll = foot;
             layout = view::layout(&ui, &mut text, s, size);
             // the theme's list open, under its field
             let found = layout.options.iter().flat_map(|placed| &placed.columns).flat_map(|column| &column.widgets).find_map(|widget| match &widget.kind {
@@ -260,4 +263,74 @@ fn pictures() {
         write!(out, "P6\n{} {}\n255\n", size.0, size.1).unwrap();
         out.write_all(&pixels.iter().flat_map(|pixel| [(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]).collect::<Vec<_>>()).unwrap();
     }
+}
+
+/// Every part of Options, every machine the converter lists, the eight languages, the smallest window, the first one, 125 and 200 %:
+/// nothing leaves the panel or covers another control, no word of the parts' list, of a button, a list or a group's title is cut.
+#[test]
+#[ignore]
+fn options_fit_in_every_language_for_every_machine() {
+    use crate::options::{Kind, Part, PANEL, STAYS};
+    use crate::text::Style;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut wrong = Vec::new();
+    for language in ["en", "fr", "de", "es", "it", "ja", "ru", "zh"] {
+        let mut ui = Ui::new();
+        ui.strings = strings(&root, language);
+        ui.options.load(&options_answer(&root, language), &ui.strings, "auto");
+        ui.options.account = (true, Some("player@example.org".into()));
+        ui.options.coins = Some(1_250);
+        ui.options.set_text("theme", crate::theme::CUSTOM.into());
+        let mut text = Text::load(&root.join("assets"), language == "zh").unwrap();
+        let machines: Vec<String> = ui.options.machines.iter().map(|machine| machine.id.clone()).collect();
+        assert!(machines.len() > 30, "the machines of the converter");
+        for (scale, width, height) in [(1.0, 1060, 530), (1.0, 1120, 940), (1.25, 1325, 663), (2.0, 2120, 1060)] {
+            let s = Scale(scale);
+            let area = crate::gfx::Rect::new(s.px(12.0), s.px(140.0), width - 2 * s.px(12.0), height - s.px(170.0));
+            for part in Part::ALL {
+                ui.options.show(part);
+                for machine in machines.iter().take(if part == Part::Machines { machines.len() } else { 1 }) {
+                    ui.options.machine = machine.clone();
+                    let placed = crate::options_page::build(&ui, &mut text, s, area);
+                    let panel = &placed.columns[PANEL];
+                    let mut said = |what: String| wrong.push(format!("{language} {width}x{height} {part:?} {machine}: {what}"));
+                    if panel.scrolls && height == 940 {
+                        said("scrolls in the first window".into());
+                    }
+                    let (style, bold) = (Style::ui(s.pt(9.0)), Style::bold(s.pt(9.0)));
+                    for (index, widget) in panel.widgets.iter().enumerate() {
+                        let rect = widget.rect;
+                        if rect.x < panel.view.x || rect.right() > panel.view.right() {
+                            said(format!("{:?} leaves the panel", widget.kind));
+                        }
+                        let (words, room) = match &widget.kind {
+                            Kind::Button { label, .. } => (label.clone(), rect.w - s.px(8.0)),
+                            Kind::Choice { entries, .. } => (entries.iter().max_by_key(|entry| text.width(entry, style)).cloned().unwrap_or_default(), rect.w - s.px(26.0)),
+                            Kind::Section(title) => (title.clone(), rect.w - s.px(24.0)),
+                            _ => (String::new(), 0),
+                        };
+                        if text.width(&words, style) > room {
+                            said(format!("« {words} » is cut"));
+                        }
+                        let over = |other: crate::gfx::Rect| rect.x < other.right() && other.x < rect.right() && rect.y < other.bottom() && other.y < rect.bottom();
+                        if !matches!(widget.kind, Kind::Section(_)) {
+                            for other in panel.widgets[index + 1..].iter().filter(|other| !matches!(other.kind, Kind::Section(_)) && over(other.rect)) {
+                                said(format!("{:?} covers {:?}", widget.kind, other.kind));
+                            }
+                        }
+                    }
+                    for widget in &placed.columns[STAYS].widgets {
+                        if let Kind::Part { name, .. } = &widget.kind {
+                            if text.width(name, bold) > widget.rect.w - s.px(crate::options_page::PART_TEXT + 6.0) {
+                                said(format!("« {name} » is cut in the list"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    wrong.sort();
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} places:\n{}", wrong.len(), wrong.join("\n"));
 }

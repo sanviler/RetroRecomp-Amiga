@@ -105,10 +105,15 @@ class Base(unittest.TestCase):
         return counts.deliver(games, now=now)[0]
 
 
-LIBRARY = (game('n64', 1), game('n64', 2), game('cpc', 3), game('nes', 4), game('x68', 5), game('saturn', 6))
+LIBRARY = (game('n64', 1), game('n64', 2), game('cpc', 3), game('nes', 4), game('x68', 5))
 
 
 class CountedTests(Base):
+    def test_the_library_of_these_tests_holds_a_machine_that_is_not_offered(self):
+        # Without one, the tests below would no longer show that such a machine is left out: take another when this one opens.
+        hidden = {profile.id for profile in ALL_PROFILES if profile.developer_only}
+        self.assertTrue({item.system for item in LIBRARY} & hidden, 'no game of a developer-only machine in LIBRARY')
+
     def test_every_machine_a_player_can_use_is_counted_and_no_other(self):
         counted = set(counts.counted_systems())
         self.assertEqual(counted, {profile.id for profile in ALL_PROFILES if not profile.developer_only})
@@ -387,14 +392,14 @@ class HeldBackTests(Base):
     def test_a_batch_never_waits_long_nor_fails_and_a_missed_game_is_written_next(self):
         with entry_lock(counts._path().parent):         # another converter holds the file
             started = time.monotonic()
-            with patch.object(counts.traceback, 'print_exc') as logged:
+            with patch.object(counts, 'record_exception') as logged:
                 counts.converted(self.rows(1))
             self.assertLess(time.monotonic() - started, counts.LOCK_WAIT / 2)
             logged.assert_called_once()
         counts.converted(self.rows(2))
         self.assertEqual(self.listed(), {f'n64:{sha(1)}', f'n64:{sha(2)}'})
         with patch.object(counts, '_keys', side_effect=RuntimeError('unforeseen')), \
-                patch.object(counts.traceback, 'print_exc') as logged:
+                patch.object(counts, 'record_exception') as logged:
             counts.converted(self.rows(3))          # no exception reaches the batch
         logged.assert_called_once()
 
@@ -467,6 +472,9 @@ class BridgeTests(Base):
 
             def log(self, line):
                 self.lines.append(line)
+
+            def log_tr(self, key, **values):
+                self.log(self.tr(key, **values))
         stub = Stub()
         stub.saved, stub.lines = dict(saved), []
         return stub

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <SDL.h>
+
 #include "platform_io.h"
 #include "saturn_title_build.h"
 #include "saturn_game_config.h"
@@ -36,6 +38,30 @@ static void audio_sink(void *user, int16_t left, int16_t right) {
     }
 }
 
+/* The battery memory is written as soon as the game has finished changing it, not only when the player quits: a PC that stops, or a game
+ * that does, loses nothing saved more than two seconds before. Looked at once a second; a save still under way waits for the next look. */
+enum { BATTERY_LOOK = 60 };
+static const char *battery_file;
+static SaturnBattery battery_kept, battery_seen;
+static unsigned battery_frames;
+
+static bool battery_same(const SaturnBattery *a, const SaturnBattery *b) {
+    return !memcmp(a->backup_ram, b->backup_ram, sizeof(a->backup_ram)) && !memcmp(a->settings, b->settings, sizeof(a->settings));
+}
+
+static void battery_frame(void) {
+    if (!battery_file || ++battery_frames < BATTERY_LOOK)
+        return;
+    battery_frames = 0;
+    static SaturnBattery now;
+    saturn_machine_get_battery(machine, &now);
+    if (!battery_same(&now, &battery_kept) && battery_same(&now, &battery_seen)) {
+        saturn_battery_write(battery_file, machine);      /* it says so itself when it cannot; the next change, and the end, try again */
+        battery_kept = now;
+    }
+    battery_seen = now;
+}
+
 bool saturn_external_host_requested(void) { return rr_saturn_host_mode; }
 
 bool rr_saturn_frame(uint16_t pad1, uint16_t pad2) {
@@ -43,6 +69,12 @@ bool rr_saturn_frame(uint16_t pad1, uint16_t pad2) {
     saturn_machine_set_digital_pad(machine, 2, true, pad2);
     if (saturn_machine_run_frame(machine) != SH2_STEP_OK)
         return false;
+    battery_frame();
+    static bool said;
+    if (!said && rr_saturn_media_fault()) {
+        said = true;
+        fprintf(stderr, "%s\n", rr_saturn_media_fault());      /* the player reads it in the window: rrhk_saturn.c */
+    }
     unsigned width = 0, height = 0;
     if (saturn_machine_render_frame(machine, rgb, sizeof(rgb), &width, &height) && width <= RR_SATURN_MAX_WIDTH &&
         height <= RR_SATURN_MAX_HEIGHT) {
@@ -82,10 +114,15 @@ uint64_t rr_saturn_audio_interpreted(void) {
     return interpreted;
 }
 
-/* Restart: the machine as the runner handed it over, exactly (an in-memory state of that moment). */
+/* Restart: the machine as the runner handed it over (an in-memory state of that moment), but with the battery memory of now, as a console
+ * switched off and on: without that, a restart took back what the player had saved since the game was started. */
 void rr_saturn_restart(void) {
-    if (power_on)
-        saturn_machine_load_state(machine, power_on);
+    static SaturnBattery now;
+    if (power_on) {
+        saturn_machine_get_battery(machine, &now);
+        if (saturn_machine_load_state(machine, power_on) && !saturn_machine_load_battery(machine, &now))
+            fprintf(stderr, "[saturn] restart: the battery memory was not put back\n");
+    }
     audio_count = 0;
 }
 
@@ -152,7 +189,8 @@ static uint64_t picture_hash(void) {
 
 /* A hidden test run of the converter's checks only (RETRORECOMP_HOST_TEST_FRAMES and RR_SATURN_TEST_CHECK=<file.ppm>), after the
  * kit's last frame: the picture as a PPM, then F8 through the real state file, 30 frames, F9 and the same 30 frames, which must give
- * the same picture. One line on the error output says what it found. */
+ * the same picture. One line on the error output says what it found. With RR_SATURN_TEST_RESUME too, nothing is kept: a new process takes up
+ * the state an earlier one left, and plays the same 30 frames. */
 static void test_check(void) {
     const char *picture_file = getenv("RR_SATURN_TEST_CHECK");
     if (!picture_file || !getenv("RETRORECOMP_HOST_TEST_FRAMES"))
@@ -169,24 +207,29 @@ static void test_check(void) {
         fclose(ppm);
     }
     wchar_t path[4096];
-    const bool saved = rr_saturn_state_path(path, sizeof(path) / sizeof(*path)) && rr_saturn_state_file(path, false);
+    const bool resumed = getenv("RR_SATURN_TEST_RESUME") != NULL;
+    const bool saved = rr_saturn_state_path(path, sizeof(path) / sizeof(*path)) && (resumed || rr_saturn_state_file(path, false));
     uint64_t first = 0, again = 0;
-    for (int i = 0; saved && i < 30; ++i)
+    for (int i = 0; saved && !resumed && i < 30; ++i)
         rr_saturn_frame(0, 0);
     first = picture_hash();
     const bool loaded = saved && rr_saturn_state_file(path, true);
     for (int i = 0; loaded && i < 30; ++i)
         rr_saturn_frame(0, 0);
     again = picture_hash();
-    fprintf(stderr, "{\"saturn_check\":1,\"picture\":\"%dx%d\",\"saved\":%d,\"loaded\":%d,\"same_after_load\":%d}\n", picture_width,
-            picture_height, saved, loaded, loaded && first == again);
+    fprintf(stderr, "{\"saturn_check\":1,\"picture\":\"%dx%d\",\"saved\":%d,\"loaded\":%d,\"same_after_load\":%d,\"after\":\"%016llx\"}\n", picture_width,
+            picture_height, saved, loaded, loaded && (resumed || first == again), (unsigned long long)again);
 }
 
 int saturn_external_host(SaturnMachine *handed, const char *battery_path) {
     machine = handed;
     saturn_machine_set_audio_sink(machine, audio_sink, NULL);
     power_on = saturn_machine_save_state(machine);
+    battery_file = battery_path && battery_path[0] ? battery_path : NULL;
+    saturn_machine_get_battery(machine, &battery_kept);
+    battery_seen = battery_kept;
     const int code = rr_saturn_sdl_main(SATURNLLR_TITLE_NAME);
+    battery_file = NULL;                                   /* the last write is below, after the checks of a test run */
     test_check();
     if (battery_path && !saturn_battery_write(battery_path, machine))
         fprintf(stderr, "The Saturn battery could not be written to %s\n", battery_path);

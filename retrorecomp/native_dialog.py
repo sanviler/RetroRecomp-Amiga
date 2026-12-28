@@ -6,7 +6,8 @@ the converter for it first (the bridge's `native_pick`) and keeps its own picker
 
 - Windows: the Explorer dialog (IFileOpenDialog, through ctypes: no new package), folder or file mode, with the
   network places in its tree, an owner window when the window gives its handle.
-- Linux: zenity, else kdialog, when one is installed.
+- Linux: zenity, else kdialog, when one is installed. One that fails to open is not a player who cancelled: the next is
+  tried, then `available` is false. `close_open` ends one that never came to the front.
 - Elsewhere, or when the dialog cannot be created: `available` is false and the window's own picker is shown.
 
 Nothing here runs in a test: `running_tests()` makes `pick` answer "not available" (a test of the plumbing builds the
@@ -18,6 +19,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from ctypes import wintypes
 
 from . import paths
@@ -29,6 +32,7 @@ FOS_FORCEFILESYSTEM = 0x40
 FOS_ALLOWMULTISELECT = 0x200
 FOS_PATHMUSTEXIST = 0x800
 FOS_FILEMUSTEXIST = 0x1000
+FOS_NODEREFERENCELINKS = 0x100000
 SIGDN_FILESYSPATH = 0x80058000
 ERROR_CANCELLED = 0x800704C7
 
@@ -57,15 +61,16 @@ def filter_pairs(patterns, all_files='All files') -> list[tuple[str, str]]:
 
 
 def pick(kind: str, title: str = '', start: str = '', patterns=(), multiple: bool = False, owner: int = 0,
-         all_files: str = 'All files') -> dict:
+         all_files: str = 'All files', shortcuts: bool = False) -> dict:
     """Ask the player for a folder (`kind` 'folder') or files ('files'). The answer: {'available': False} when there is no
-    dialog to show, else {'available': True, 'paths': [...]} (empty when the player cancelled)."""
+    dialog to show, else {'available': True, 'paths': [...]} (empty when the player cancelled). `shortcuts`: Windows gives the
+    shortcut chosen, not the file it points to."""
     if kind not in ('folder', 'files') or not available():
         return {'available': False, 'paths': []}
     start = start if isinstance(start, str) and os.path.isdir(start) else ''
     try:
         if sys.platform == 'win32':
-            chosen = _windows(kind, title, start, filter_pairs(patterns, all_files), multiple, int(owner or 0))
+            chosen = _windows(kind, title, start, filter_pairs(patterns, all_files), multiple, int(owner or 0), shortcuts)
         else:
             chosen = _linux(kind, title, start, patterns, multiple, all_files)
     except Exception:  # a broken COM call or a tool that failed to start: the window's own picker takes over
@@ -85,11 +90,10 @@ def pick_colour(colour: str = '', title: str = '', owner: int = 0) -> dict:
         if sys.platform == 'win32':
             chosen = _windows_colour(start, int(owner or 0))
         else:
-            tool = _linux_tool()
-            if not tool:
+            answer = _linux_ask(lambda tool: linux_colour_command(tool, start, title))
+            if answer is None:
                 return {'available': False, 'colour': ''}
-            done = subprocess.run(linux_colour_command(tool, start, title), capture_output=True, text=True, timeout=3600)
-            chosen = colour_of(done.stdout) if done.returncode == 0 else ''
+            chosen = colour_of(answer)
     except Exception:  # a dialog that failed to start: the hex field only
         return {'available': False, 'colour': ''}
     return {'available': True, 'colour': chosen or ''}
@@ -207,7 +211,7 @@ def _item_path(item) -> str:
         ctypes.windll.ole32.CoTaskMemFree(ctypes.c_void_p(text.value))
 
 
-def make_dialog(kind: str, title: str, start: str, types, multiple: bool):
+def make_dialog(kind: str, title: str, start: str, types, multiple: bool, shortcuts: bool = False):
     """The open dialog, set up and not shown: (interface pointer, the filter specs kept alive until it is released)."""
     ole32 = ctypes.windll.ole32
     ole32.CoInitializeEx(None, 2)  # apartment; S_FALSE or "already another mode" are fine for a dialog
@@ -225,6 +229,8 @@ def make_dialog(kind: str, title: str, start: str, types, multiple: bool):
     flags |= FOS_PICKFOLDERS if kind == 'folder' else FOS_FILEMUSTEXIST
     if multiple and kind != 'folder':
         flags |= FOS_ALLOWMULTISELECT
+    if shortcuts:
+        flags |= FOS_NODEREFERENCELINKS
     _method(dialog, _SET_OPTIONS, ctypes.c_uint32)(flags)
     if title:
         _method(dialog, _SET_TITLE, wintypes.LPCWSTR)(title)
@@ -242,8 +248,8 @@ def make_dialog(kind: str, title: str, start: str, types, multiple: bool):
     return dialog, keep
 
 
-def _windows(kind: str, title: str, start: str, types, multiple: bool, owner: int) -> list[str]:
-    dialog, _keep = make_dialog(kind, title, start, types, multiple)
+def _windows(kind: str, title: str, start: str, types, multiple: bool, owner: int, shortcuts: bool = False) -> list[str]:
+    dialog, _keep = make_dialog(kind, title, start, types, multiple, shortcuts)
     try:
         shown = _method(dialog, _SHOW, ctypes.c_void_p)(owner or None)
         if shown == ERROR_CANCELLED:
@@ -274,10 +280,69 @@ def _windows(kind: str, title: str, start: str, types, multiple: bool, owner: in
 
 # --- Linux -----------------------------------------------------------------------------------------------------------
 
+LINUX_TOOLS = ('zenity', 'kdialog')
+# Both leave 1 when the player cancels, and also when they cannot open the display: a real cancel takes longer than this.
+CANCELLED, TOO_FAST = 1, 0.3
+_open_lock = threading.Lock()
+_open_dialog: subprocess.Popen | None = None
+_closed_by_us = False
+
+
+def _linux_tools() -> list[str]:
+    return [tool for tool in LINUX_TOOLS if shutil.which(tool)]
+
+
 def _linux_tool() -> str | None:
-    for tool in ('zenity', 'kdialog'):
-        if shutil.which(tool):
-            return tool
+    return next(iter(_linux_tools()), None)
+
+
+def tool_failed(code: int, seconds: float, words: str) -> bool:
+    """Whether a dialog that left with `code` failed to open, instead of being cancelled: any code but 0 and 1, or a 1 that
+    came at once with something on stderr."""
+    return code not in (0, CANCELLED) or (code == CANCELLED and seconds < TOO_FAST and bool(words.strip()))
+
+
+def close_open() -> bool:
+    """End the dialog that is open (Linux): it may sit behind the window, or never have come. True when there was one."""
+    global _closed_by_us
+    with _open_lock:
+        if _open_dialog is None:
+            return False
+        _closed_by_us = True
+        _open_dialog.terminate()
+        return True
+
+
+def _linux_ask(command_for) -> str | None:
+    """What the first dialog that works printed: '' when the player cancelled, None when none could open."""
+    global _open_dialog, _closed_by_us
+    for tool in _linux_tools():
+        began = time.monotonic()
+        try:
+            with _open_lock:
+                running = subprocess.Popen(command_for(tool), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True, encoding=sys.getfilesystemencoding(), errors='surrogateescape')
+                _open_dialog, _closed_by_us = running, False
+        except OSError as error:
+            print(f'{tool} did not start: {error}', file=sys.stderr)
+            continue
+        try:
+            output, words = running.communicate(timeout=3600)
+        except subprocess.TimeoutExpired:
+            running.kill()
+            running.communicate()
+            return ''
+        finally:
+            with _open_lock:
+                _open_dialog, closed = None, _closed_by_us
+        if closed:
+            return ''
+        if running.returncode == 0:
+            return output
+        if not tool_failed(running.returncode, time.monotonic() - began, words):
+            return ''
+        print(f'{tool} could not open its dialog (code {running.returncode}): {words.strip()[-400:]}'.encode('ascii', 'replace').decode(),
+              file=sys.stderr)
     return None
 
 
@@ -310,11 +375,5 @@ def linux_command(tool: str, kind: str, title: str, start: str, patterns, multip
 
 
 def _linux(kind: str, title: str, start: str, patterns, multiple: bool, all_files: str):
-    tool = _linux_tool()
-    if not tool:
-        return None
-    command = linux_command(tool, kind, title, start, patterns, multiple, all_files)
-    done = subprocess.run(command, capture_output=True, text=True, timeout=3600)
-    if done.returncode != 0:
-        return []  # cancelled
-    return [line for line in done.stdout.split('\n') if line.strip()]
+    answer = _linux_ask(lambda tool: linux_command(tool, kind, title, start, patterns, multiple, all_files))
+    return None if answer is None else [line for line in answer.split('\n') if line.strip()]

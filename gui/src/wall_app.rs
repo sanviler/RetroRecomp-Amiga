@@ -27,8 +27,9 @@ pub enum WPending {
     RemoveCover(Vec<String>),
     /// What deleting these games would take (games_app's plan), before the question.
     DeletePlan(Vec<String>),
-    /// A machine's icon, for its games without a cover.
+    /// A machine's icon, for its games without a cover; a program's own (its key).
     Icon(String),
+    Other(crate::other::OPending),
 }
 
 impl App {
@@ -73,11 +74,13 @@ impl App {
         if !self.ui.wall.loaded {
             self.wall_request("front_end", Json::Obj(Vec::new()), WPending::Memory);
         }
+        self.load_programs();
         self.wall_rebuild(true);
         if !self.ui.games.loaded {
             self.reload_games();
         } else {
             self.wall_games_refresh();
+            self.games_present();
         }
         self.wall_request("pad", obj([("on", true.into())]), WPending::Pad);
         if fullscreen {
@@ -134,6 +137,7 @@ impl App {
 
     fn build_shelves(&mut self) {
         let ui = &mut self.ui;
+        (ui.wall.other.name, ui.wall.other.add) = (ui.strings.t("other_title"), ui.strings.t("other_add"));
         let names = ui.systems.iter().map(|(id, system)| (id.clone(), system.name.clone())).collect();
         // the machines by family, then by name, as every list of machines the window shows (the services' order)
         let order = ui.system_order.clone();
@@ -153,7 +157,11 @@ impl App {
     /// The games of the machine shown read again where their files changed (a scan of its folder when it changed), at most
     /// every 20 s for one machine; every machine's on « All machines ».
     fn wall_games_refresh(&mut self) {
-        let systems = self.ui.wall.shown_machines(&self.ui.games.list).map_or(Json::Null, |machines| machines.into());
+        let machines = self.ui.wall.shown_machines();
+        if machines.as_ref().is_some_and(Vec::is_empty) {
+            return;                         // « Other », or no game: nothing of a machine is shown
+        }
+        let systems = machines.map_or(Json::Null, |machines| machines.into());
         self.games_request("games_refresh", obj([("every", Json::Num(20.0)), ("systems", systems)]), GPending::Plain);
     }
 
@@ -167,7 +175,8 @@ impl App {
             return;
         }
         let index = index % wall.shelves.len();
-        let previous = if keep_focus { wall.focused(&ui.games.list).map(|game| game.key.clone()) } else { None };
+        let stays = keep_focus && index == wall.shelf;
+        let previous = if keep_focus { wall.focused().map(|game| game.key.clone()) } else { None };
         if slide && index != wall.shelf {
             let count = wall.shelves.len();
             let forward = (index + count - wall.shelf) % count;
@@ -176,6 +185,11 @@ impl App {
         }
         wall.shelf = index;
         let id = wall.shelves[index].id.clone();
+        // the strip reached the magnifier: its tab is chosen, whatever was found before
+        wall.on_tab = id == SEARCH && (wall.on_tab || !stays);
+        if id != SEARCH {
+            wall.search_from = None;
+        }
         let ready = wall.loaded && ui.games.loaded;
         // placed for the first time (an opening): its machine checked too, as on a switch (a first visit is scanned once)
         let first = ready && !wall.placed;
@@ -185,8 +199,8 @@ impl App {
             wall.memory.console = id.clone();
         }
         wall.selected.clear();
-        wall.games = wall.sorted(&wall.shelves[index].games, &ui.games.list);
-        wall.focus = previous.and_then(|key| wall.games.iter().position(|&at| ui.games.list[at].key == key)).unwrap_or(0);
+        wall.games = wall.sorted(&wall.shelves[index].games);
+        wall.focus = previous.and_then(|key| wall.games.iter().position(|&at| wall.list[at].key == key)).unwrap_or(0);
         wall.menu = None;
         wall.scroll = 0;
         if changed {
@@ -218,22 +232,22 @@ impl App {
             let back = wall.index_of(&wall.return_shelf.clone());
             self.select_shelf(back, false, true);
         } else {
-            if wall.shelf_id() != SEARCH {
-                wall.return_shelf = wall.shelf_id().to_string();
-            }
+            wall.return_shelf = wall.shelf_id().to_string();
             let index = wall.index_of(FAVORITES);
             self.select_shelf(index, false, true);
         }
     }
 
+    /// The search box and its keyboard over the magnifier's shelf, with the words typed last time.
     pub(crate) fn open_search(&mut self) {
         let wall = &mut self.ui.wall;
         wall.menu = None;
-        if !wall.search_open {
-            if wall.shelf_id() != FAVORITES {
-                wall.return_shelf = wall.shelf_id().to_string();
+        if !wall.editing {
+            let from = wall.shelf_id().to_string();
+            if from != SEARCH {
+                wall.search_from = Some(from.clone());
             }
-            wall.search_open = true;
+            wall.search_was = (from, wall.query.clone());
         }
         wall.editing = true;
         wall.kb = (0, 0);
@@ -247,22 +261,33 @@ impl App {
         self.select_shelf(index, false, false);
     }
 
+    /// The search is done (OK, Enter, a click elsewhere): the box closes, what was found and its words stay on the magnifier's
+    /// shelf, the first game chosen. Nothing typed: back to the shelf the box opened on.
     pub(crate) fn finish_editing(&mut self) {
-        self.ui.wall.editing = false;
-        if self.ui.wall.query.trim().is_empty() {
+        let wall = &mut self.ui.wall;
+        if !wall.editing {
+            return;
+        }
+        if wall.query.trim().is_empty() {
+            wall.search_was.1.clear();
             self.close_search();
+        } else {
+            wall.editing = false;
+            wall.on_tab = wall.games.is_empty();
         }
     }
 
+    /// The search box cancelled (B, Escape): the shelf and the words it opened on are back.
     pub(crate) fn close_search(&mut self) {
         let wall = &mut self.ui.wall;
         wall.editing = false;
-        wall.search_open = false;
-        wall.query.clear();
-        let back = wall.return_shelf.clone();
-        self.build_shelves();
+        let (back, query) = std::mem::take(&mut wall.search_was);
+        wall.query = query;
+        self.refresh_search();
         let index = self.ui.wall.index_of(&back);
-        self.select_shelf(index, false, false);
+        if index != self.ui.wall.shelf {
+            self.select_shelf(index, false, false);
+        }
     }
 
     pub(crate) fn type_search(&mut self, key: &str) {
@@ -280,10 +305,10 @@ impl App {
     fn set_order(&mut self, order: &str) {
         let wall = &mut self.ui.wall;
         wall.memory.order = order.to_string();
-        let focused = wall.focused(&self.ui.games.list).map(|game| game.key.clone());
-        wall.games = wall.sorted(&wall.games, &self.ui.games.list);
+        let focused = wall.focused().map(|game| game.key.clone());
+        wall.games = wall.sorted(&wall.games);
         if let Some(key) = focused {
-            wall.focus = wall.games.iter().position(|&at| self.ui.games.list[at].key == key).unwrap_or(0);
+            wall.focus = wall.games.iter().position(|&at| wall.list[at].key == key).unwrap_or(0);
         }
         self.wall_request("front_end_save", obj([("order", order.into())]), WPending::Pad);
         let focus = self.ui.wall.focus;
@@ -314,6 +339,7 @@ impl App {
         if count == 0 {
             return;
         }
+        self.ui.wall.on_tab = false;
         let index = index.min(count - 1);
         if index != self.ui.wall.focus {
             self.ui.wall.focus = index;
@@ -322,7 +348,7 @@ impl App {
     }
 
     /// Scroll so the tile shows, its growth and frame included.
-    fn wall_see(&mut self, index: usize) {
+    pub(crate) fn wall_see(&mut self, index: usize) {
         let wall = &mut self.ui.wall;
         let grid = wall.grid;
         if grid.columns == 0 {
@@ -349,6 +375,18 @@ impl App {
         }
         if let Some(menu) = &mut wall.menu {
             menu.step(if dy != 0 { dy } else { dx }, now);
+            return;
+        }
+        // the magnifier's tab stands over what was found: up from the first row goes to it, any other way comes back to the games
+        if wall.on_magnifier() {
+            if dy >= 0 {
+                self.wall_go(self.ui.wall.focus);
+            }
+            return;
+        }
+        if dy < 0 && wall.shelf_id() == SEARCH && wall.focus < wall.grid.columns.max(1) {
+            wall.on_tab = true;
+            self.wall_scroll_to(0);
             return;
         }
         let target = step(wall.focus, wall.games.len(), wall.grid.columns, dx, dy);
@@ -390,7 +428,7 @@ impl App {
         let count = wall.games.len();
         for offset in 1..=count {
             let index = (wall.focus + offset) % count;
-            if self.ui.games.list[wall.games[index]].title.to_lowercase().starts_with(&c) {
+            if self.ui.wall.list[wall.games[index]].title.to_lowercase().starts_with(&c) {
                 self.wall_go(index);
                 break;
             }
@@ -408,8 +446,10 @@ impl App {
             self.ui.wall.menu = None;
             return;
         }
-        let chosen = wall.chosen(&self.ui.games.list);
-        if chosen.len() == 1 {
+        let chosen = wall.chosen();
+        if chosen.len() == 1 && wall.game(&chosen[0]).is_some_and(crate::wall::is_other) {
+            self.other_menu();
+        } else if chosen.len() == 1 {
             // what only the game's files say (custom settings, the undo of a cover) is asked first
             let key = chosen[0].clone();
             self.wall_request("game_menu", obj([("key", key.clone().into())]), WPending::Menu(key));
@@ -421,13 +461,12 @@ impl App {
     fn show_menu(&mut self, info: Option<&Json>) {
         let ui = &self.ui;
         let wall = &ui.wall;
-        let list = &ui.games.list;
-        let Some(game) = wall.focused(list) else { return };
-        let chosen = wall.chosen(list);
+        let Some(game) = wall.focused() else { return };
+        let chosen = wall.chosen();
         let idle = self.can_reconvert();
         let free = !ui.games.working && !ui.converting;
         let covered = chosen.iter().any(|key| matches!(wall.covers.paths.get(key), Some(Some(_))));
-        let missing = wall.missing(list);
+        let missing = wall.missing();
         let row = |label: String, enabled: bool, act: WAct| MenuRow { label, enabled, act, note: None };
         let noted = |label: String, enabled: bool, act: WAct, note: &str| MenuRow { label, enabled, act, note: Some(ui.tr(note)) };
         let tv = ui.tr(if wall.fullscreen { "front_end_tv_leave" } else { "front_end_tv" });
@@ -437,10 +476,15 @@ impl App {
         // By use: to play, the wall itself, this game, its covers; deletion and leaving are always the last (Arthur, 14 December 2026)
         let leave = vec![row(ui.tr("front_end_leave"), true, WAct::Leave), row(ui.tr("front_end_quit"), true, WAct::Quit)];
         let groups = if chosen.len() > 1 {
-            let favourite = chosen.iter().all(|key| ui.games.game(key).is_some_and(|game| game.favorite));
+            let favourite = chosen.iter().all(|key| wall.game(key).is_some_and(|game| game.favorite));
             let count = [("count", chosen.len().into())];
+            let favourites = row(ui.tr(if favourite { "favorite_remove" } else { "favorite_add" }), true, WAct::Favorite(chosen.clone(), !favourite));
+            if chosen.iter().any(|key| wall.game(key).is_some_and(crate::wall::is_other)) {
+                // programs of the player's own among them: what both can do
+                vec![vec![favourites], vec![row(ui.tr("front_end_select_none"), true, WAct::SelectNone), row(tv, true, WAct::Tv)], leave]
+            } else {
             vec![
-                vec![row(ui.tr(if favourite { "favorite_remove" } else { "favorite_add" }), true, WAct::Favorite(chosen.clone(), !favourite)),
+                vec![favourites,
                      row(ui.tr("reconvert"), idle, WAct::Reconvert(chosen.clone()))],
                 vec![row(ui.tr("front_end_select_none"), true, WAct::SelectNone), row(tv, true, WAct::Tv)],
                 vec![row(ui.strings.f("front_end_choose_covers", &count), true, WAct::ChooseCovers(chosen.clone())),
@@ -453,13 +497,15 @@ impl App {
                 vec![row(ui.tr("delete_game"), free, WAct::Delete(chosen.clone()))],
                 leave,
             ]
+            }
         } else {
             let key = game.key.clone();
             let info = info.cloned().unwrap_or(Json::Null);
             // Two rows for two intents: host this game at once (greyed, with why, on a console that has no multiplayer), and the
             // Multiplayer page, where one joins, looks at the online games or hosts (this game waits there for who hosts)
-            let offered = ui.systems.get(&game.system).is_some_and(|system| system.session);
-            let host = if offered { ui.tr("mp_host_this") } else { format!("{} ({})", ui.tr("mp_host_this"), ui.tr("mp_not_offered")) };
+            let refused = game.not_hosted(&ui.systems);
+            let offered = refused.is_none();
+            let host = refused.map_or_else(|| ui.tr("mp_host_this"), |why| format!("{} ({})", ui.tr("mp_host_this"), ui.tr(why)));
             let play = vec![row(ui.tr("play"), true, WAct::Play),
                             row(host, offered, WAct::Host(key.clone())),
                             row(ui.tr(if game.favorite { "favorite_remove" } else { "favorite_add" }), true, WAct::Favorite(vec![key.clone()], !game.favorite))];
@@ -527,7 +573,7 @@ impl App {
             return;
         }
         let rows: Vec<MenuRow> = wall.shelves.iter().enumerate().filter(|(_, shelf)| shelf.id != SEARCH).map(|(index, shelf)| MenuRow {
-            label: format!("{}  ({})", entry_label(&self.ui, index), shelf.games.len()), enabled: true, act: WAct::Shelf(index), note: None,
+            label: format!("{}  ({})", entry_label(&self.ui, index), shelf.count()), enabled: true, act: WAct::Shelf(index), note: None,
         }).collect();
         let index = rows.iter().position(|row| row.act == WAct::Shelf(wall.shelf)).unwrap_or(0);
         let mut menu = WallMenu::new(heading, rows, index, true);
@@ -545,6 +591,10 @@ impl App {
             }
             return;
         }
+        if self.ui.wall.on_magnifier() {
+            self.open_search();
+            return;
+        }
         self.wall_act(WAct::Play);
     }
 
@@ -554,8 +604,12 @@ impl App {
             wall.menu = None;
         } else if !wall.selected.is_empty() {
             wall.selected.clear();
-        } else if wall.search_open && (wall.editing || wall.shelf_id() == SEARCH) {
+        } else if wall.editing {
             self.close_search();
+        } else if let Some(from) = wall.search_from.take().filter(|_| wall.shelf_id() == SEARCH) {
+            // from what was found, back to the shelf the search was opened from; the words stay on the magnifier
+            let index = wall.index_of(&from);
+            self.select_shelf(index, false, true);
         } else {
             self.wall_act(WAct::Leave);
         }
@@ -564,13 +618,18 @@ impl App {
     pub(crate) fn wall_act(&mut self, act: WAct) {
         match act {
             WAct::Play => {
-                let Some(game) = self.ui.wall.focused(&self.ui.games.list) else { return };
+                let Some(game) = self.ui.wall.focused() else { return };
                 let (key, played) = (game.key.clone(), played_key(game));
+                if crate::wall::is_other(game) {
+                    return self.other_play(&key);
+                }
                 if self.ui.games.playing.is_some() {
                     return;
                 }
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
-                self.ui.wall.memory.played.insert(played, now);
+                if game.status != "missing" {
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
+                    self.ui.wall.memory.played.insert(played, now);
+                }
                 self.games_request("play", obj([("key", key.clone().into())]), GPending::Play(key));
             }
             WAct::ChooseCovers(keys) => {
@@ -611,13 +670,13 @@ impl App {
                 }
             }
             WAct::FindMissing => {
-                let missing = self.ui.wall.missing(&self.ui.games.list);
+                let missing = self.ui.wall.missing();
                 let shelf = self.ui.wall.shelf_id().to_string();
                 self.find_covers(missing, Some(shelf), String::new());
             }
             WAct::Apply(keys) => self.wall_request("covers_apply", obj([("keys", keys.clone().into())]), WPending::Apply(keys)),
             WAct::ApplyShelf => {
-                let keys: Vec<String> = self.ui.wall.games.iter().map(|&at| self.ui.games.list[at].key.clone()).collect();
+                let keys: Vec<String> = self.ui.wall.games.iter().map(|&at| self.ui.wall.list[at].key.clone()).collect();
                 self.wall_act(WAct::Apply(keys));
             }
             WAct::ApplyGo(keys) => self.games_request("covers_apply", obj([("keys", keys.into()), ("go", true.into())]), GPending::Plain),
@@ -626,10 +685,17 @@ impl App {
                 self.games_request("cover_undo", obj([("key", key.into())]), GPending::Plain);
             }
             WAct::Favorite(keys, value) => {
-                for game in self.ui.games.list.iter_mut().filter(|game| keys.contains(&game.key)) {
+                let programs = self.ui.wall.other.games.iter_mut();
+                for game in self.ui.games.list.iter_mut().chain(programs).filter(|game| keys.contains(&game.key)) {
                     game.favorite = value;
                 }
-                self.games_request("favorite", obj([("keys", keys.into()), ("value", value.into())]), GPending::Plain);
+                let (programs, keys): (Vec<String>, Vec<String>) = keys.into_iter().partition(|key| key.starts_with("other:"));
+                if !programs.is_empty() {
+                    self.other_request("program_favorite", obj([("keys", programs.into()), ("value", value.into())]), crate::other::OPending::Plain);
+                }
+                if !keys.is_empty() {
+                    self.games_request("favorite", obj([("keys", keys.into()), ("value", value.into())]), GPending::Plain);
+                }
                 self.refilter_games();
                 let focus = self.ui.wall.focus;
                 let on_favourites = self.ui.wall.shelf_id() == FAVORITES;
@@ -666,10 +732,11 @@ impl App {
             WAct::CustomResetGo(key) => self.games_request("custom_settings_reset", obj([("key", key.into())]), GPending::Custom),
             WAct::Reconvert(keys) => {
                 if !keys.is_empty() && self.can_reconvert() {
-                    self.ui.games.looking_up = true;
-                    self.ui.games.note = Some(self.ui.tr("rom_searching"));
-                    let fields = obj([("keys", keys.into()), ("level", Json::Null), ("skip_missing", false.into())]);
-                    self.games_request("reconvert", fields, GPending::Reconvert);
+                    if self.ui.converting {
+                        self.reconvert_now(keys, None, false, None);        // joins the line: not asked about
+                    } else {
+                        self.ask_firmware(crate::firmware_app::Start::FrontEnd(keys));
+                    }
                 }
             }
             WAct::RemoveCover(keys) => {
@@ -695,6 +762,7 @@ impl App {
             // through the window's own closing (a running conversion asks first, the sends end), in about_to_wait
             WAct::QuitGo => self.ui.wall.quit = true,
             WAct::Shelf(index) => self.select_shelf(index, false, true),
+            WAct::Other(act) => self.other_act(act),
             WAct::Nothing => {}
         }
     }
@@ -780,9 +848,9 @@ impl App {
             self.wall_covers(bound);
         }
         // the facts of the chosen game's saved card
-        if let Some(game) = self.ui.wall.focused(&self.ui.games.list) {
+        if let Some(game) = self.ui.wall.focused() {
             let key = game.key.clone();
-            if !self.ui.wall.facts.contains_key(&key) {
+            if !crate::wall::is_other(game) && !self.ui.wall.facts.contains_key(&key) {
                 self.ui.wall.facts.insert(key.clone(), Vec::new());
                 let language = self.ui.language.clone();
                 self.wall_request("wall_facts", obj([("key", key.clone().into()), ("language", language.into())]), WPending::Facts(key));
@@ -817,10 +885,14 @@ impl App {
             // without an icon (an unknown machine, nothing cached while offline), Retro-Recomp's cartridge
             WPending::Icon(system) => {
                 let icon = answer.get("path").opt_str().map(str::to_string);
+                if icon.is_none() && system.starts_with("other:") {
+                    return self.redraw();           // a program without an icon: its name on its tile
+                }
                 let path = icon.unwrap_or_else(|| self.assets.join(CARTRIDGE).to_string_lossy().into_owned());
                 self.ui.wall.covers.icons.insert(system, Some(path));
                 self.redraw();
             }
+            WPending::Other(pending) => self.other_answer(pending, answer, error),
             WPending::Memory => {
                 let wall = &mut self.ui.wall;
                 wall.loaded = true;
@@ -838,7 +910,7 @@ impl App {
                 }
             }
             WPending::Menu(key) => {
-                if error.is_none() && self.ui.wall.open && self.ui.wall.focused(&self.ui.games.list).is_some_and(|game| game.key == key) {
+                if error.is_none() && self.ui.wall.open && self.ui.wall.focused().is_some_and(|game| game.key == key) {
                     self.show_menu(Some(answer));
                 }
             }
@@ -975,6 +1047,11 @@ impl App {
             "pad" => {
                 let button = event.get("button").str().to_string();
                 self.pad_event(&button, event.get("dx").num() as i32, event.get("dy").num() as i32);
+            }
+            "programs_changed" => {
+                if self.ui.wall.open {
+                    self.load_programs();           // else when the front-end opens
+                }
             }
             "pad_ready" => {
                 self.ui.wall.pad = true;

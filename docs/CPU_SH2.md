@@ -18,7 +18,7 @@ machines that use it, each point with the file, test or commit that shows it. Wh
 | Machine | SH-2 | Status | Page |
 |---|---|---|---|
 | Sega 32X | two SH7604 (master and slave) sharing memory | supported | [SEGA_32X.md](SEGA_32X.md) |
-| Sega Saturn | two SH7604 | in development, not in the converter | [README](../README.md#machines) |
+| Sega Saturn | two SH7604 | experimental, from 1.15.7 | [SEGA_SATURN.md](SEGA_SATURN.md) |
 
 The chain knows no machine: a board gives it its memory and a device function.
 
@@ -78,6 +78,14 @@ How much a machine interprets, per game, is on its own page.
   - During a DMA burst the CPU waits, where a real one may go on from its cache.
 - **Not modelled:** NMI, user breaks, external interrupt vectors, receiving or interrupting through the serial interface, and
   single-address DMA.
+
+**Two points settled on the Saturn's engine** (it uses the core's own DMA controller; patches 30 to 32 of `native/saturn_machine/patches`, `ca562173a`, each with a test
+that fails without it):
+
+- **16-byte DMA units** (`CHCR` TS 3): four long reads then four long writes, the count in longs, the source going up whatever its mode says, and a last unit with fewer
+  than four longs left writes only those (Hardware Manual, 9.2.3, 9.2.4 and figure 9.52). Radiant Silvergun copies this way as soon as its addresses and length allow it.
+- **Standby** (`SBYCR` bit 7, then `SLEEP`) initializes the free-running timer, the two DMA channel controls, the DMA operation register and the serial unit; the interrupt
+  controller keeps its registers (Hardware Manual, table 14.3). The Saturn's firmware changes the clock this way: a timer capture kept from before came back as an endless interrupt.
 
 **Timing:** the wait states and the cache refill times are placeholders. No SH-2 timing has been measured.
 
